@@ -22,6 +22,7 @@ import asyncio
 import contextlib
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
 import simpy
@@ -36,12 +37,14 @@ from twin.contracts import (
     RunMeta,
     Snapshot,
     SourceInfo,
+    SpcSummary,
     StationSnapshot,
     TaggedValue,
     ValueSource,
 )
 from twin.diagnostic.bottleneck import StationView, diagnose
 from twin.diagnostic.rolling_horizon import fork_and_predict
+from twin.diagnostic.spc import control_chart
 from twin.graph.inference import InferenceResult, harmonic_extension
 from twin.graph.placement import greedy_sensor_placement
 from twin.risk.features import FeatureExtractor
@@ -147,6 +150,13 @@ class Engine:
         # the last computed value, with `risk_updated_tick` showing its age.
         self._risk_cache: dict[str, tuple[TaggedValue, list[RiskDriver], int]] = {}
         self._last_inference: dict[str, InferenceResult] = {}
+        self._spc_history: dict[str, deque[float]] = {
+            sid: deque(maxlen=60) for sid in config.station_ids
+        }
+        self._spc_last_units: dict[str, int] = dict.fromkeys(config.station_ids, 0)
+        self._spc_cache: dict[str, SpcSummary] = {
+            sid: SpcSummary(established=False) for sid in config.station_ids
+        }
         self._predicted_bottleneck: BottleneckVerdict | None = None
         # Deliberately NOT awaited inline in the tick loop -- see the REAL BUG
         # note where this task is created. A restart must not let a forecast
@@ -177,7 +187,8 @@ class Engine:
                 kind="simpy",
                 label=f"SimPy ({config.name})",
                 description="Discrete-event SimPy assembly line simulation",
-                status="running",
+                supports_control=True,
+                topology_type=config.topology_type,
             ),
         )
         if not initial:
@@ -245,8 +256,11 @@ class Engine:
             self._feature_extractor.sample_tick(
                 self.line.stations, inferred_cycle_times=inferred_ct
             )
-            if self._risk_scorer is not None and self.tick % self._ticks_per_risk_score == 0:
-                self._update_risk_scores()
+            self._record_spc_samples()
+            if self.tick % self._ticks_per_risk_score == 0:
+                self._update_spc()
+                if self._risk_scorer is not None:
+                    self._update_risk_scores()
             if (
                 self.tick % self._ticks_per_prediction == 0
                 and (self._prediction_task is None or self._prediction_task.done())
@@ -429,6 +443,67 @@ class Engine:
         )
         self._last_inference = {r.station_id: r for r in results}
 
+    def _record_spc_samples(self) -> None:
+        for sid in self.config.instrumented_stations:
+            st = self.line.stations[sid]
+            if st.units_completed > self._spc_last_units[sid] and st.last_cycle_time_s is not None:
+                self._spc_history[sid].append(st.last_cycle_time_s)
+                self._spc_last_units[sid] = st.units_completed
+
+    def _update_spc(self) -> None:
+        for sid in self.config.station_ids:
+            if sid not in self.config.instrumented_stations:
+                self._spc_cache[sid] = SpcSummary(established=False)
+                continue
+            chart = control_chart(sid, list(self._spc_history[sid]))
+            self._spc_cache[sid] = SpcSummary(
+                established=chart.established,
+                in_control=chart.in_control,
+                center=round(chart.center, 3),
+                sigma_hat=round(chart.sigma_hat, 3),
+                ucl=round(chart.ucl, 3),
+                lcl=round(chart.lcl, 3),
+                mr_bar=round(chart.mr_bar, 3),
+                mr_ucl=round(chart.mr_ucl, 3),
+                recent_violations=[v.rule for v in chart.violations[-4:]],
+            )
+
+    def spc_detail(self, station_id: str) -> dict:
+        if station_id not in self.line.stations:
+            raise KeyError(station_id)
+        instrumented = station_id in self.config.instrumented_stations
+        values = list(self._spc_history[station_id]) if instrumented else []
+        chart = control_chart(station_id, values) if instrumented else None
+        return {
+            "station_id": station_id,
+            "instrumented": instrumented,
+            "values": [round(v, 3) for v in values],
+            "chart": (
+                {
+                    "established": chart.established,
+                    "in_control": chart.in_control,
+                    "center": round(chart.center, 3),
+                    "sigma_hat": round(chart.sigma_hat, 3),
+                    "ucl": round(chart.ucl, 3),
+                    "lcl": round(chart.lcl, 3),
+                    "mr_bar": round(chart.mr_bar, 3),
+                    "mr_ucl": round(chart.mr_ucl, 3),
+                    "violations": [
+                        {"rule": v.rule, "index": v.index, "detail": v.detail}
+                        for v in chart.violations
+                    ],
+                }
+                if chart is not None
+                else None
+            ),
+        }
+
+    def all_spc_summaries(self) -> dict[str, dict]:
+        return {
+            sid: self._spc_cache.get(sid, SpcSummary(established=False)).model_dump()
+            for sid in self.config.station_ids
+        }
+
     def _station_snapshot(self, station_id: str) -> StationSnapshot:
         station = self.line.stations[station_id]
         instrumented = station_id in self.config.instrumented_stations
@@ -502,6 +577,7 @@ class Engine:
                 if station.active_period_start is not None
                 else None
             ),
+            spc=self._spc_cache.get(station_id),
         )
 
     async def _publish_snapshot(

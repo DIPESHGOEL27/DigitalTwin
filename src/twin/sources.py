@@ -20,8 +20,12 @@ import json
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from twin.contracts import Snapshot
+
+if TYPE_CHECKING:
+    from twin.replay.mes_adapter import MESEventLogSource
 
 
 class TelemetrySource(ABC):
@@ -73,4 +77,12 @@ class ReplaySource(TelemetrySource):
         self._closed = True
 
 
-__all__ = ["ReplaySource", "TelemetrySource"]
+def __getattr__(name: str):
+    if name == "MESEventLogSource":
+        from twin.replay.mes_adapter import MESEventLogSource
+
+        return MESEventLogSource
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = ["MESEventLogSource", "ReplaySource", "TelemetrySource"]

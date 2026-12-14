@@ -212,6 +212,17 @@ def make_control_routes(engine: Engine) -> APIRouter:
             "origin_realigned_time_s": round(result.origin_realigned_time_s, 2),
         }
 
+    @router.get("/api/twin/spc")
+    async def spc_all() -> dict:
+        return {"stations": engine.all_spc_summaries()}
+
+    @router.get("/api/twin/spc/{station_id}")
+    async def spc_station(station_id: str) -> dict:
+        try:
+            return engine.spc_detail(station_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"unknown station {station_id!r}") from exc
+
     return router
 
 

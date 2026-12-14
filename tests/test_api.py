@@ -519,3 +519,21 @@ def test_control_then_state_reflect_the_change_live(live_server: str) -> None:
             time.sleep(0.05)
 
         assert state_tick >= applied_at, "control command was not applied within 3 seconds"
+
+
+@pytest.mark.asyncio
+async def test_spc_endpoints_return_control_limits_for_instrumented_stations(
+    client: httpx.AsyncClient,
+) -> None:
+    r_all = await client.get("/api/twin/spc")
+    assert r_all.status_code == 200
+    body = r_all.json()
+    assert "stations" in body
+    assert len(body["stations"]) == 30
+
+    r_one = await client.get("/api/twin/spc/S01")
+    assert r_one.status_code == 200
+    assert r_one.json()["station_id"] == "S01"
+
+    r_missing = await client.get("/api/twin/spc/S99")
+    assert r_missing.status_code == 404

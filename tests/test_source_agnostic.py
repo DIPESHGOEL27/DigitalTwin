@@ -110,3 +110,52 @@ async def test_replay_reconstructs_the_committed_instrumentation_split() -> None
     assert instrumented == 22
     assert len(first.stations) - instrumented == 8
     await source.close()
+
+
+_MES_ISOLATED_CHECK = """
+import asyncio
+import sys
+from pathlib import Path
+from twin.diagnostic.genealogy import trace_genealogy
+from twin.sources import MESEventLogSource
+
+csv_path = Path(sys.argv[1])
+scenario_path = Path(sys.argv[2])
+
+assert "simpy" not in sys.modules
+
+async def main():
+    source = MESEventLogSource(csv_path, scenario_path, loop=False, real_dt=0.0)
+    snaps = []
+    async for s in source.frames():
+        snaps.append(s)
+        if len(snaps) >= 20:
+            break
+    await source.close()
+    assert len(snaps) == 20
+    assert snaps[-1].bottleneck is not None
+    assert "simpy" not in sys.modules
+    if source.events:
+        uid = source.events[0].unit_id
+        res = trace_genealogy(source.events, uid)
+        assert res.defect_unit_id == uid
+    print("MES_OK")
+
+asyncio.run(main())
+"""
+
+
+def test_mes_source_runs_full_analytics_without_importing_simpy() -> None:
+    mes_csv = Path(__file__).resolve().parents[1] / "fixtures" / "mes_shift_log.csv"
+    scenario = Path(__file__).resolve().parents[1] / "scenarios" / "line30.yaml"
+    result = subprocess.run(
+        [sys.executable, "-c", _MES_ISOLATED_CHECK, str(mes_csv), str(scenario)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, (
+        f"isolated MES check failed:\nstdout={result.stdout}\nstderr={result.stderr}"
+    )
+    assert result.stdout.strip() == "MES_OK"
