@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, Field
 # start and is a genuinely different quantity: early in a run an upstream
 # station outranks the constraint on it, which would make an explanation
 # built on it contradict the verdict it claims to explain.
-SCHEMA_VERSION = "0.2.0"
+SCHEMA_VERSION = "0.3.0"
 
 # SIM_DT / REAL_DT == 60 always, so "1 sim-minute ~ 1 real second" holds at every
 # rate. Local: 7.5 / 0.125 -> 8 ticks/s. Hosted: 30 / 0.5 -> 2 ticks/s (what a
@@ -207,6 +207,8 @@ class UnitEvent(BaseModel):
     # (Phase 8), which is why this is optional rather than defaulted to 0.0 --
     # "not scored" and "scored as zero risk" are different facts.
     risk_at_exit: float | None = Field(default=None, ge=0.0, le=1.0)
+    visit_number: int = Field(default=1, ge=1)
+    reworked_from: str | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +251,42 @@ class StationSnapshot(BaseModel):
     # explain a verdict rather than merely assert one. Optional because a
     # replayed fixture or a real OT tap may not carry it.
     active_period_elapsed_s: float | None = Field(default=None, ge=0.0)
+    spc: SpcSummary | None = None
+
+
+class EdgeSpec(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    src: str
+    dst: str
+    kind: Literal["serial", "parallel", "merge", "rework"] = "serial"
+    rework_prob: float = Field(default=0.0, ge=0.0, le=1.0)
+    max_visits: int = Field(default=2, ge=1)
+
+
+class SpcSummary(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    established: bool = False
+    in_control: bool = True
+    center: float = 0.0
+    sigma_hat: float = 0.0
+    ucl: float = 0.0
+    lcl: float = 0.0
+    mr_bar: float = 0.0
+    mr_ucl: float = 0.0
+    recent_violations: list[str] = Field(default_factory=list)
+
+
+class SourceInfo(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    source_id: str
+    kind: Literal["simpy", "mes_historian", "replay"]
+    label: str
+    description: str
+    supports_control: bool = False
+    topology_type: Literal["serial", "dag"] = "serial"
 
 
 class RiskDriver(BaseModel):
@@ -298,6 +336,8 @@ class RunMeta(BaseModel):
     sim_dt: float = SIM_DT
     real_dt: float = REAL_DT
     started_at_unix: float
+    edges: list[EdgeSpec] = Field(default_factory=list)
+    source_info: SourceInfo | None = None
 
 
 class Snapshot(BaseModel):
@@ -367,10 +407,13 @@ __all__ = [
     "Confidence",
     "ControlAck",
     "ControlCommand",
+    "EdgeSpec",
     "Missingness",
     "RiskDriver",
     "RunMeta",
     "Snapshot",
+    "SourceInfo",
+    "SpcSummary",
     "StationSnapshot",
     "StationState",
     "TaggedValue",

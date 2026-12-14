@@ -66,3 +66,56 @@ def test_down_classifies_as_active_and_starved_as_inactive() -> None:
     assert StationState.STARVED.is_active is False
     assert StationState.BLOCKED.is_active is False
     assert StationState.WORKING.is_active is True
+
+
+def test_schema_030_models_are_additive_and_backward_compatible() -> None:
+    from twin.contracts import EdgeSpec, RunMeta, SourceInfo, SpcSummary, UnitEvent, Zone
+
+    edge = EdgeSpec(src="S01", dst="S02", kind="rework", rework_prob=0.1, max_visits=2)
+    assert edge.kind == "rework"
+
+    spc = SpcSummary(
+        established=True,
+        in_control=False,
+        center=50.0,
+        sigma_hat=2.1,
+        ucl=56.3,
+        lcl=43.7,
+        mr_bar=2.37,
+        mr_ucl=7.74,
+        recent_violations=["beyond_3_sigma"],
+    )
+    assert spc.recent_violations == ["beyond_3_sigma"]
+
+    src_info = SourceInfo(
+        source_id="simpy_line30",
+        kind="simpy",
+        label="SimPy · Line 30 Serial",
+        description="30-station serial twin",
+        supports_control=True,
+        topology_type="serial",
+    )
+    meta = RunMeta(
+        run_id="r1",
+        seed=1,
+        scenario="line30",
+        station_count=30,
+        instrumented_count=22,
+        started_at_unix=0.0,
+        edges=[edge],
+        source_info=src_info,
+    )
+    assert meta.edges[0].dst == "S02"
+
+    ev = UnitEvent(
+        unit_id=1,
+        variant="sedan",
+        station_id="S01",
+        zone=Zone.BODY,
+        entered_at=0.0,
+        exited_at=50.0,
+        cycle_time_s=50.0,
+        state_at_exit=StationState.WORKING,
+    )
+    assert ev.visit_number == 1
+    assert ev.reworked_from is None

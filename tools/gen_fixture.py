@@ -24,6 +24,7 @@ from twin.contracts import (
     BottleneckVerdict,
     Missingness,
     Snapshot,
+    SpcSummary,
     StationSnapshot,
     StationState,
     TaggedValue,
@@ -73,6 +74,7 @@ def build_fixture(seed: int = SEED, n_ticks: int = N_TICKS) -> dict:
 
     time_in_state: dict[str, dict[str, float]] = {sid: {} for sid, _ in stations}
     units_completed: dict[str, int] = dict.fromkeys((sid for sid, _ in stations), 0)
+    active_start: dict[str, float | None] = dict.fromkeys((s for s, _ in stations), None)
 
     snapshots = []
     for tick in range(1, n_ticks + 1):
@@ -97,6 +99,12 @@ def build_fixture(seed: int = SEED, n_ticks: int = N_TICKS) -> dict:
                 )
             )
             time_in_state[sid][state.value] = time_in_state[sid].get(state.value, 0.0) + SIM_DT
+
+            if state.is_active and active_start[sid] is None:
+                active_start[sid] = sim_time_s - SIM_DT
+            elif not state.is_active:
+                active_start[sid] = None
+            elapsed = (sim_time_s - active_start[sid]) if active_start[sid] is not None else None
 
             base_cycle = 45.0 if zone == Zone.BODY else 65.0 if zone == Zone.PAINT else 55.0
             cycle_time = float(base_cycle * (1.3 if is_bottleneck else 1.0) * r.uniform(0.9, 1.1))
@@ -143,6 +151,8 @@ def build_fixture(seed: int = SEED, n_ticks: int = N_TICKS) -> dict:
                     throughput_uph=round(3600.0 / cycle_time, 2),
                     units_completed=units_completed[sid],
                     time_in_state={StationState(s): f for s, f in fractions.items()},
+                    active_period_elapsed_s=elapsed,
+                    spc=SpcSummary(established=False, in_control=True),
                 )
             )
 
