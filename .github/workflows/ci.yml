@@ -30,6 +30,11 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Setup Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
       - name: Install dependencies
         run: uv sync --all-extras
 
@@ -50,6 +55,12 @@ jobs:
 
       - name: Train Model B
         run: uv run python tools/train_station_risk.py
+
+      - name: Frontend smoke test (fixture + SVG DAG)
+        run: node tools/smoke_frontend.js --fixture
+
+      - name: Demo readiness check
+        run: uv run python tools/demo.py --check
 
       - name: Test
         run: uv run pytest -v
