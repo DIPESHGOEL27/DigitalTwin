@@ -85,17 +85,25 @@ class FeatureExtractor:
         self._last_seen_cycle_time: dict[str, float | None] = dict.fromkeys(station_ids)
         self.risk_ewma: dict[str, float] = dict.fromkeys(station_ids, 0.0)
 
-    def sample_tick(self, stations: dict) -> None:
-        """Call once per tick with the live {station_id: Station} mapping."""
+    def sample_tick(
+        self,
+        stations: dict,
+        inferred_cycle_times: dict[str, float] | None = None,
+    ) -> None:
+        """Call once per tick. When `inferred_cycle_times` provides a station_id,
+        use that graph-inferred estimate rather than reading `station.last_cycle_time_s`
+        directly so dark stations never consume hidden simulator ground truth.
+        """
+        inferred = inferred_cycle_times or {}
         for sid in self._station_ids:
             st = stations[sid]
             self._blocked_hist[sid].append(st.state == StationState.BLOCKED)
             self._starved_hist[sid].append(st.state == StationState.STARVED)
 
-            last_ct = st.last_cycle_time_s
-            if last_ct is not None and last_ct != self._last_seen_cycle_time[sid]:
-                self._cycle_stats[sid].update(last_ct)
-                self._last_seen_cycle_time[sid] = last_ct
+            ct = inferred.get(sid, st.last_cycle_time_s)
+            if ct is not None and (sid in inferred or ct != self._last_seen_cycle_time[sid]):
+                self._cycle_stats[sid].update(ct)
+                self._last_seen_cycle_time[sid] = ct
 
     def update_risk_ewma(self, station_id: str, latest_risk: float) -> None:
         """Called immediately after computing a station's risk (offline or
@@ -107,21 +115,37 @@ class FeatureExtractor:
         self.risk_ewma[station_id] = alpha * latest_risk + (1 - alpha) * prev
 
     def features_for(
-        self, station_id: str, station, upstream_station_id: str | None
+        self,
+        station_id: str,
+        station,
+        upstream_station_id: str | None,
+        *,
+        inferred_cycle_time_s: float | None = None,
+        upstream_station_ids: list[str] | None = None,
     ) -> dict[str, float]:
         n_samples = len(self._blocked_hist[station_id])
         blocked_fraction = (sum(self._blocked_hist[station_id]) / n_samples) if n_samples else 0.0
         starved_fraction = (sum(self._starved_hist[station_id]) / n_samples) if n_samples else 0.0
 
         stats = self._cycle_stats[station_id]
+        effective_ct = (
+            inferred_cycle_time_s
+            if inferred_cycle_time_s is not None
+            else station.last_cycle_time_s
+        )
         cycle_time_z = 0.0
-        if station.last_cycle_time_s is not None and stats.n >= 2:
-            cycle_time_z = (station.last_cycle_time_s - stats.mean) / stats.std
+        if effective_ct is not None and stats.n >= 2 and stats.std > 1e-9:
+            cycle_time_z = (effective_ct - stats.mean) / stats.std
 
         capacity = self._buffer_capacity_of[station_id]
         queue_pressure = (len(station.in_buf.items) / capacity) if capacity > 0 else 0.0
 
-        upstream_risk_ewma = self.risk_ewma[upstream_station_id] if upstream_station_id else 0.0
+        if upstream_station_ids:
+            upstream_risk_ewma = max(self.risk_ewma[p] for p in upstream_station_ids)
+        elif upstream_station_id:
+            upstream_risk_ewma = self.risk_ewma[upstream_station_id]
+        else:
+            upstream_risk_ewma = 0.0
 
         return {
             "cycle_time_z": cycle_time_z,

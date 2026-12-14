@@ -32,5 +32,12 @@
     "note": "superseded -- see docs/DATA.md addendum for the full comparison",
     "pr_auc": 0.05730003430875833,
     "pr_auc_over_ceiling_pct": 89.4013608254756
+  },
+  "partial_observability_eval": {
+    "dark_station_count": 8,
+    "station_count": 30,
+    "pr_auc_inferred": 0.07986902571057303,
+    "roc_auc_inferred": 0.8374961260530334,
+    "pr_auc_zone_prior": 0.07986902571057303
   }
 }

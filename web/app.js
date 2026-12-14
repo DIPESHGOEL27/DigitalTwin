@@ -697,7 +697,9 @@ function updateQualityPage(stations) {
           : v >= riskThreshold ? "warn" : "ok";
     const width = v != null ? `${Math.min(100, v * 1000).toFixed(0)}%` : "0%";
     const pct = v != null ? `${(v * 100).toFixed(2)}%` : "—";
-    const tag = s.instrumented ? "observed" : "inferred";
+    const tag = !s.instrumented && s.defect_risk && s.defect_risk.sensor_share != null
+      ? `inferred — ${Math.round(s.defect_risk.sensor_share * 100)}%`
+      : s.instrumented ? "observed" : "inferred";
 
     refs.row.style.order = String(rank);
     refs.row.hidden = rank >= visibleCount;

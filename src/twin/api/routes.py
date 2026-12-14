@@ -145,6 +145,7 @@ def make_control_routes(engine: Engine) -> APIRouter:
             "single_feature_baseline_cycle_time_z": raw.get(
                 "single_feature_baseline_cycle_time_z"
             ),
+            "partial_observability_eval": raw.get("partial_observability_eval"),
         }
 
     @router.get("/api/twin/degradation_curve")

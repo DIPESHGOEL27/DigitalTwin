@@ -228,10 +228,13 @@ class Engine:
                 continue
             tick_compute_ms = (loop.time() - compute_start) * 1000.0
 
-            self._feature_extractor.sample_tick(self.line.stations)
+            self._compute_inference()
+            inferred_ct = {sid: res.value for sid, res in self._last_inference.items()}
+            self._feature_extractor.sample_tick(
+                self.line.stations, inferred_cycle_times=inferred_ct
+            )
             if self._risk_scorer is not None and self.tick % self._ticks_per_risk_score == 0:
                 self._update_risk_scores()
-            self._compute_inference()
             if (
                 self.tick % self._ticks_per_prediction == 0
                 and (self._prediction_task is None or self._prediction_task.done())
@@ -316,8 +319,29 @@ class Engine:
         assert self._risk_scorer is not None
         for i, sid in enumerate(self.config.station_ids):
             upstream = self.config.station_ids[i - 1] if i > 0 else None
-            feats = self._feature_extractor.features_for(sid, self.line.stations[sid], upstream)
-            tagged, drivers = self._risk_scorer.score(feats)
+            is_dark = sid in self.config.dark_stations
+            inf = self._last_inference.get(sid) if is_dark else None
+            inferred_ct = (
+                inf.value
+                if inf is not None
+                else (self.config.base_cycle_time_of[sid] if is_dark else None)
+            )
+            feats = self._feature_extractor.features_for(
+                sid,
+                self.line.stations[sid],
+                upstream,
+                inferred_cycle_time_s=inferred_ct,
+            )
+            if is_dark:
+                share = inf.sensor_share if inf is not None else 0.0
+                tagged, drivers = self._risk_scorer.score(
+                    feats,
+                    source=ValueSource.INFERRED,
+                    confidence=share,
+                    sensor_share=share,
+                )
+            else:
+                tagged, drivers = self._risk_scorer.score(feats)
             self._feature_extractor.update_risk_ewma(sid, tagged.value)
             self._risk_cache[sid] = (tagged, drivers, self.tick)
 

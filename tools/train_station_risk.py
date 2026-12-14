@@ -250,6 +250,58 @@ def main() -> None:
         },
     }
 
+    # --- Partial-observability eval: mask the 8 dark stations from line30.yaml ---
+    from twin.graph.inference import harmonic_extension
+    from twin.sim.line import LineConfig
+
+    scenario_cfg = LineConfig.from_yaml(
+        Path(__file__).resolve().parents[1] / "scenarios" / "line30.yaml"
+    )
+    dark_set = scenario_cfg.dark_stations
+    wired_ids = [sid for sid in scenario_cfg.station_ids if sid not in dark_set]
+    prior_z = dict.fromkeys(dark_set, 0.0)
+
+    ct_col_idx = FEATURE_NAMES.index("cycle_time_z")
+    X_test_masked = X_test.to_numpy().copy()
+    X_test_prior = X_test.to_numpy().copy()
+
+    # Map each test row position (0..len(test_df)-1) by tick -> {sid: row_pos}
+    tick_arr = test_df["tick"].to_numpy()
+    sid_arr = test_df["station_id"].to_numpy()
+    ct_arr = X_test_masked[:, ct_col_idx]
+    by_tick: dict[int, dict[str, int]] = {}
+    for pos, (tk, sid) in enumerate(zip(tick_arr, sid_arr, strict=True)):
+        by_tick.setdefault(int(tk), {})[str(sid)] = pos
+
+    for sid_map in by_tick.values():
+        observed_z = {sid: float(ct_arr[sid_map[sid]]) for sid in wired_ids if sid in sid_map}
+        if len(observed_z) == len(wired_ids):
+            inferred = harmonic_extension(
+                scenario_cfg.station_ids,
+                dark_set,
+                observed_z,
+                prior_z,
+                **scenario_cfg.sensor_gap_weights,
+            )
+            for res in inferred:
+                pos = sid_map.get(res.station_id)
+                if pos is not None:
+                    X_test_masked[pos, ct_col_idx] = res.value
+                    X_test_prior[pos, ct_col_idx] = 0.0
+
+    masked_logits = X_test_masked @ weights + bias
+    prior_logits = X_test_prior @ weights + bias
+    masked_scores = calibrator.predict_proba(masked_logits.reshape(-1, 1))[:, 1]
+    prior_scores = calibrator.predict_proba(prior_logits.reshape(-1, 1))[:, 1]
+
+    metrics["partial_observability_eval"] = {
+        "dark_station_count": len(dark_set),
+        "station_count": len(scenario_cfg.station_ids),
+        "pr_auc_inferred": float(average_precision_score(y_test, masked_scores)),
+        "roc_auc_inferred": float(roc_auc_score(y_test, masked_scores)),
+        "pr_auc_zone_prior": float(average_precision_score(y_test, prior_scores)),
+    }
+
     print()
     print(f"Model B PR-AUC (evaluated on {TEST_CONFIG}, UNSEEN): {model_pr_auc:.4f}")
     print(f"No-skill PR-AUC (base rate):                         {no_skill_pr_auc:.4f}")

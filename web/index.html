@@ -478,7 +478,7 @@
           <ul class="limits">
             <li>Inference recovers a dark station's <b>cycle-time trend</b>, never whether a <b>specific unit</b> was defective.</li>
             <li>Model B's <b>label is linear by construction</b>, so a linear model being the best fit is partly an artefact of the synthetic label — not evidence it would win on real defect data.</li>
-            <li>Model B's features do not yet consume the graph layer's inferred values.</li>
+            <li>Dark-station defect risk consumes graph-inferred <b>cycle-time trend</b> (tagged <i>inferred</i> with exact sensor share), which still cannot recover unit-specific physical sensor anomalies.</li>
             <li>Consecutive active periods are autocorrelated, so the significance test's independence assumption does not strictly hold. Annotated, not suppressed.</li>
             <li>The leadership figure is an estimate from named assumptions.</li>
           </ul>

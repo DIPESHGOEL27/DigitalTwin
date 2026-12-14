@@ -376,3 +376,39 @@ async def test_sensor_placement_ranking_only_picks_dark_stations() -> None:
     assert len(ranking) == 4
     assert set(ranking) <= engine.config.dark_stations
     assert len(set(ranking)) == 4
+
+
+@pytest.mark.asyncio
+async def test_dark_station_risk_is_tagged_inferred_and_ignores_hidden_ground_truth() -> None:
+    from twin.contracts import ValueSource
+    from twin.risk.scorer import MODELS_DIR
+
+    if not (MODELS_DIR / "station_risk_model.json").exists():
+        pytest.skip("ml/models/ not populated")
+
+    engine = Engine(SCENARIO, seed=1)
+    task = asyncio.create_task(engine.run())
+    await asyncio.sleep(1.3)  # pass tick 8 -> 1 Hz risk pass executed
+    # Corrupt hidden internal ground-truth reading on dark station S07:
+    engine.line.stations["S07"].last_cycle_time_s = 9999.0
+    await asyncio.sleep(1.2)
+    engine.stop()
+    await task
+
+    snap = engine.bus.latest
+    assert snap is not None
+    by_id = {s.station_id: s for s in snap.stations}
+    s07 = by_id["S07"]
+    s01 = by_id["S01"]
+
+    assert s01.defect_risk is not None
+    assert s01.defect_risk.source == ValueSource.OBSERVED
+    assert s01.defect_risk.sensor_share is None
+
+    assert s07.defect_risk is not None
+    assert s07.defect_risk.source == ValueSource.INFERRED
+    assert s07.defect_risk.sensor_share is not None
+    assert s07.defect_risk.sensor_share == pytest.approx(s07.cycle_time_s.sensor_share)
+    # Hidden 9999s cycle time must NOT spike S07 defect risk near 1.0:
+    assert s07.defect_risk.value < 0.25
+

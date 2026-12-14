@@ -74,7 +74,14 @@ class StationRiskScorer:
 
         self.threshold = float(threshold_path.read_text().strip())
 
-    def score(self, features: dict[str, float]) -> tuple[TaggedValue, list[RiskDriver]]:
+    def score(
+        self,
+        features: dict[str, float],
+        *,
+        source: ValueSource = ValueSource.OBSERVED,
+        confidence: float = 1.0,
+        sensor_share: float | None = None,
+    ) -> tuple[TaggedValue, list[RiskDriver]]:
         row = np.array([features[name] for name in FEATURE_NAMES])
 
         # Platt calibration operates on the raw LOGIT (pre-sigmoid linear
@@ -95,17 +102,16 @@ class StationRiskScorer:
             for i in top2_idx
         ]
 
-        # Interim state, not an oversight: features are currently computed
-        # from full internal simulation state for every station, including
-        # the 8 uninstrumented ones -- Phase 9's sensor-gap layer has not
-        # been wired into this feature pipeline yet. A real deployment's
-        # dark-station risk would need INFERRED features, not ground truth.
-        # See docs/phases/phase-08-predictive-layer.md.
+        # Provenance is caller-supplied: instrumented stations pass OBSERVED
+        # (confidence=1.0, sensor_share=None), while dark stations pass
+        # INFERRED with `confidence=sensor_share` from the harmonic-extension
+        # graph layer so dark-station risk never leaks simulator ground truth.
         tagged = TaggedValue(
             value=calibrated,
-            source=ValueSource.OBSERVED,
+            source=source,
             missingness=Missingness.PRESENT,
-            confidence=1.0,
+            confidence=confidence,
+            sensor_share=sensor_share,
         )
         return tagged, drivers
 

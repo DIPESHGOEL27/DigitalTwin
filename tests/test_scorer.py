@@ -175,3 +175,15 @@ def test_pr_auc_reports_the_bayes_optimal_ceiling() -> None:
         "PR-AUC dropped well below the post-fix floor -- check whether "
         "the isotonic calibrator regressed to fitting on too little data"
     )
+
+
+def test_scorer_respects_inferred_provenance_for_dark_stations(scorer: StationRiskScorer) -> None:
+    from twin.contracts import ValueSource
+
+    tagged, _ = scorer.score(
+        BASE_FEATURES, source=ValueSource.INFERRED, confidence=0.61, sensor_share=0.61
+    )
+    assert tagged.source == ValueSource.INFERRED
+    assert tagged.confidence == pytest.approx(0.61)
+    assert tagged.sensor_share == pytest.approx(0.61)
+
