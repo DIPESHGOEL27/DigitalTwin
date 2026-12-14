@@ -163,7 +163,7 @@ async function main() {
     "floor-map", "zones", "risk-list",
     "coverage-pct", "coverage-legend",
     "ld-station-count", "ld-instrumented-count", "ld-dark-count",
-    "pm-frequency", "ctl-station",
+    "pm-frequency", "ctl-station", "mh-source", "sd-spc",
   ];
 
   const empty = required.filter((id) => {
@@ -182,6 +182,47 @@ async function main() {
   console.log("  bottleneck   " + document.getElementById("bn-station")._text);
   console.log("  throughput   " + document.getElementById("kpi-throughput")._text);
   console.log("  stations in dropdown  " + (document.getElementById("ctl-station").children.length || "n/a"));
+
+  // Second pass: feed a synthetic DAG run_meta + snapshot to verify SVG DAG rendering.
+  const dagStations = [
+    { ...snap.stations[0], station_id: "B01", zone: "body", instrumented: true },
+    { ...snap.stations[1], station_id: "B03A", zone: "body", instrumented: true },
+    { ...snap.stations[2], station_id: "B03B", zone: "body", instrumented: false },
+    { ...snap.stations[3], station_id: "B04", zone: "final", instrumented: true },
+  ];
+  esInstance.emit("run_meta", {
+    schema_version: snap.schema_version,
+    run_id: "smoke-dag-0002",
+    seed: 1,
+    scenario: "line_dag_biw",
+    station_count: 4,
+    instrumented_count: 3,
+    sim_dt: 7.5,
+    real_dt: 0.125,
+    started_at_unix: 0,
+    edges: [
+      { src: "B01", dst: "B03A", kind: "parallel" },
+      { src: "B01", dst: "B03B", kind: "parallel" },
+      { src: "B03A", dst: "B04", kind: "merge" },
+      { src: "B03B", dst: "B04", kind: "merge" },
+      { src: "B04", dst: "B01", kind: "rework", rework_prob: 0.1, max_visits: 2 },
+    ],
+    source_info: {
+      source_id: "simpy_biw_dag",
+      kind: "simpy",
+      label: "SimPy BIW DAG",
+      description: "DAG",
+      supports_control: true,
+      topology_type: "dag",
+    },
+  });
+  esInstance.emit("snapshot", { ...snap, tick: 1, seq: 1, stations: dagStations });
+  const floorHtml = document.getElementById("floor-map")._html || "";
+  if (!floorHtml.includes("dag-svg")) {
+    console.error("FAIL: DAG run_meta did not render .dag-svg in #floor-map");
+    process.exit(1);
+  }
+  console.log("PASS: DAG floor map rendered .dag-svg cleanly");
 }
 
 main().catch((e) => { console.error("FAIL:", e); process.exit(1); });

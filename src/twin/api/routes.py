@@ -6,7 +6,6 @@ isolated Engine + app per test rather than sharing process-global state.
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import json
 from contextlib import asynccontextmanager
@@ -15,19 +14,24 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Response
 from fastapi.sse import EventSourceResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from twin.contracts import ControlAck, ControlCommand
 from twin.diagnostic.genealogy import list_defect_candidates, trace_genealogy
 from twin.economics import QC_LAG_UNITS, REWORK_COST_DELTA_USD
 from twin.risk.scorer import MODELS_DIR
-from twin.sim.engine import Engine
+from twin.runtime import ReadOnlySourceError, TwinRuntimeManager
 
 from .sse import make_stream_route
 
 WEB_DIR = Path(__file__).resolve().parents[3] / "web"
 
 
-def make_control_routes(engine: Engine) -> APIRouter:
+class SourceSwitchRequest(BaseModel):
+    source_id: str
+
+
+def make_control_routes(engine: TwinRuntimeManager) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/twin/state", response_model=None)
@@ -57,20 +61,32 @@ def make_control_routes(engine: Engine) -> APIRouter:
 
     @router.post("/api/twin/control")
     async def control(cmd: ControlCommand) -> ControlAck:
-        # cmd.cycle_time_multiplier's [0.1, 10.0] bound is already enforced by
-        # ControlCommand's own Field constraint -- FastAPI 422s an out-of-range
-        # value before this handler body ever runs. Only station existence is
-        # checked here.
+        if not getattr(engine, "supports_control", True):
+            raise HTTPException(
+                status_code=409,
+                detail="active telemetry source is read-only and does not accept control",
+            )
         if cmd.station_id not in engine.config.station_ids:
             raise HTTPException(status_code=404, detail=f"unknown station_id: {cmd.station_id}")
 
-        await engine.control_queue.put(cmd)
+        if hasattr(engine, "put_control"):
+            try:
+                applied_at = await engine.put_control(cmd)
+            except ReadOnlySourceError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except KeyError as exc:
+                raise HTTPException(
+                    status_code=404, detail=f"unknown station_id: {cmd.station_id}"
+                ) from exc
+        else:
+            await engine.control_queue.put(cmd)  # type: ignore[attr-defined]
+            applied_at = engine.tick + 1
+
         return ControlAck(
             accepted=True,
             station_id=cmd.station_id,
             cycle_time_multiplier=cmd.cycle_time_multiplier,
-            # Drained at the top of the NEXT tick loop iteration, per engine.py.
-            applied_at_tick=engine.tick + 1,
+            applied_at_tick=applied_at,
         )
 
     @router.post("/api/twin/heartbeat")
@@ -223,28 +239,55 @@ def make_control_routes(engine: Engine) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"unknown station {station_id!r}") from exc
 
+    @router.get("/api/twin/sources")
+    async def list_sources() -> dict:
+        return {
+            "active_source_id": engine.active_source_id,
+            "sources": [s.model_dump() for s in engine.list_sources()],
+        }
+
+    @router.post("/api/twin/source")
+    async def switch_source(req: SourceSwitchRequest) -> dict:
+        try:
+            info = await engine.switch_source(req.source_id)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"unknown source {req.source_id!r}"
+            ) from exc
+        return {"active_source_id": engine.active_source_id, "source": info.model_dump()}
+
+    @router.get("/api/twin/runtime_status")
+    async def runtime_status() -> dict:
+        return {
+            "active_source_id": engine.active_source_id,
+            "run_id": engine.run_id,
+            "tick": engine.tick,
+            "supports_control": engine.supports_control,
+            "run_meta": engine.run_meta.model_dump() if engine.run_meta else None,
+        }
+
     return router
 
 
 def create_app(scenario_path: Path | str, *, seed: int | None = None) -> FastAPI:
-    engine = Engine(scenario_path, seed=seed)
+    runtime = TwinRuntimeManager(scenario_path, seed=seed)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        task = asyncio.create_task(engine.run())
-        _app.state.engine_task = task
+        await runtime.start()
+        _app.state.engine_task = runtime._task
         try:
             yield
         finally:
-            engine.stop()
-            await task
+            await runtime.stop()
 
     app = FastAPI(lifespan=lifespan)
-    app.state.engine = engine
-    app.include_router(make_control_routes(engine))
+    app.state.engine = runtime
+    app.state.runtime = runtime
+    app.include_router(make_control_routes(runtime))
     app.router.add_api_route(
         "/api/twin/stream",
-        make_stream_route(engine),
+        make_stream_route(runtime),
         methods=["GET"],
         response_class=EventSourceResponse,
     )

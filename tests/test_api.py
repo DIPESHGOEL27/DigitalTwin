@@ -537,3 +537,30 @@ async def test_spc_endpoints_return_control_limits_for_instrumented_stations(
 
     r_missing = await client.get("/api/twin/spc/S99")
     assert r_missing.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_sources_endpoint_and_live_switch_across_serial_dag_and_mes(
+    client: httpx.AsyncClient,
+) -> None:
+    r = await client.get("/api/twin/sources")
+    assert r.status_code == 200
+    body = r.json()
+    ids = {s["source_id"] for s in body["sources"]}
+    assert {"simpy_line30", "simpy_biw_dag", "mes_historian_replay"} <= ids
+    assert body["active_source_id"] == "simpy_line30"
+
+    sw_dag = await client.post("/api/twin/source", json={"source_id": "simpy_biw_dag"})
+    assert sw_dag.status_code == 200
+    await asyncio.sleep(0.35)
+    st_dag = await client.get("/api/twin/state")
+    assert st_dag.status_code == 200
+    assert len(st_dag.json()["stations"]) == 16
+
+    sw_mes = await client.post("/api/twin/source", json={"source_id": "mes_historian_replay"})
+    assert sw_mes.status_code == 200
+    await asyncio.sleep(0.35)
+    ctrl_ro = await client.post(
+        "/api/twin/control", json={"station_id": "S01", "cycle_time_multiplier": 2.0}
+    )
+    assert ctrl_ro.status_code == 409

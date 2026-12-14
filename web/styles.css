@@ -819,3 +819,25 @@ body.stream-killed .canvas { opacity: .4; filter: saturate(.12); pointer-events:
 .dg-sw { width: 16px; height: 3px; border-radius: 2px; display: inline-block; }
 .dg-sw.dg-graph { background: var(--purple); }
 .dg-sw.dg-prior { background: var(--ink-3); }
+
+/* ==========================================================================
+   Masthead source switcher & SVG DAG Floor Map (Phase 5 / P16)
+   ========================================================================== */
+.mh-select {
+  height: 26px; padding: 0 8px; margin-left: 6px;
+  font-size: 11px; border-radius: var(--r-sm);
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+}
+.kv-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+@media (max-width: 900px) { .kv-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+.dag-wrap {
+  position: relative; width: 100%; overflow-x: auto;
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--surface-2); padding: 12px;
+}
+.dag-canvas { position: relative; min-height: 210px; }
+.dag-svg { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.dag-edge { fill: none; stroke: var(--ink-3); stroke-width: 1.5; opacity: 0.7; }
+.dag-edge.is-rework { stroke: var(--purple); stroke-dasharray: 5 4; stroke-width: 1.75; opacity: 0.85; }
+.dag-node { position: absolute; transform: translate(-50%, -50%); margin: 0; }

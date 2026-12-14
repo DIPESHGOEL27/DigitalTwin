@@ -41,13 +41,12 @@ inference from the same evidence.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi.sse import ServerSentEvent
 
-from twin.sim.engine import Engine
 
-
-def make_stream_route(engine: Engine):
+def make_stream_route(engine: Any):
     """Returns a plain (undecorated) async-generator route function bound to
     one Engine instance. Deliberately NOT decorated onto a shared module-level
     router here -- an APIRouter accumulates every route ever registered on

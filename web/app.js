@@ -44,8 +44,10 @@ const NARRATION_FOLLOWUP_TICKS = 24; // ~3s at 8Hz -- long enough for a real eff
 let riskThreshold = null; // Model B's own MCC-tuned threshold, fetched once
 const alerts = [];
 const riskFlagState = {}; // station_id -> already-flagged this rising edge?
+const spcAlertState = {}; // station_id -> already-flagged out-of-control?
 const disruptionStreak = {}; // station_id -> consecutive ticks BLOCKED/STARVED
 const disruptionAlerted = {}; // station_id -> already alerted for the CURRENT streak?
+let currentRunMeta = null;
 let lastSnapshot = null; // most recent snapshot, for capturing "before" state on Apply
 let pendingNarration = null; // {stationId, multiplier, appliedAtTick, beforeBottleneckId, beforeQueue}
 let stationMultipliers = {}; // station_id -> last multiplier APPLIED to it this session (not just dialed)
@@ -119,8 +121,36 @@ function connect() {
 
   es.addEventListener("run_meta", (e) => {
     const meta = JSON.parse(e.data);
+    currentRunMeta = meta;
     $("run-meta-footer").textContent =
       `run ${meta.run_id.slice(0, 8)} · seed ${meta.seed} · ${meta.station_count} stations (${meta.instrumented_count} instrumented)`;
+    const srcInfo = meta.source_info || null;
+    const mhContext = document.querySelector(".mh-context");
+    if (mhContext) {
+      mhContext.innerHTML = `<b>${meta.scenario}</b><span>${meta.station_count} stations &middot; ${srcInfo ? srcInfo.topology_type.toUpperCase() : "SERIAL"}</span>`;
+    }
+    const badge = $("mh-source-badge");
+    if (badge) {
+      badge.textContent = srcInfo
+        ? (srcInfo.supports_control ? "SimPy Live" : "Read-Only Replay")
+        : "SimPy Live";
+      badge.dataset.level = srcInfo && !srcInfo.supports_control ? "warn" : "none";
+    }
+    if (srcInfo && $("mh-source") && $("mh-source").value !== srcInfo.source_id) {
+      const sel = $("mh-source");
+      if ([...(sel.options || sel.children || [])].some((o) => o.value === srcInfo.source_id)) {
+        sel.value = srcInfo.source_id;
+      }
+    }
+    const readOnly = srcInfo ? !srcInfo.supports_control : false;
+    if ($("ctl-apply")) $("ctl-apply").disabled = readOnly;
+    if ($("ctl-mult")) $("ctl-mult").disabled = readOnly;
+    if (readOnly && $("ctl-ack")) {
+      $("ctl-ack").dataset.status = "";
+      $("ctl-ack").textContent = "Read-only historian replay — live perturbation disabled.";
+    }
+    stationOrder = [];
+    if ($("ctl-station")) $("ctl-station").innerHTML = "";
     // A restart resets the engine's own counters, so the client's rolling
     // history must reset too, or the chart would show a false discontinuity
     // as a "drop" rather than a fresh run.
@@ -144,6 +174,7 @@ function connect() {
 
     alerts.length = 0;
     for (const k of Object.keys(riskFlagState)) delete riskFlagState[k];
+    for (const k of Object.keys(spcAlertState)) delete spcAlertState[k];
     for (const k of Object.keys(disruptionStreak)) delete disruptionStreak[k];
     for (const k of Object.keys(disruptionAlerted)) delete disruptionAlerted[k];
     pendingNarration = null;
@@ -181,7 +212,7 @@ function connect() {
     narrationEl.hidden = true;
     $("rc-flow-panel").hidden = true;
     $("station-detail-bar").querySelector("h3").textContent = "Select a station";
-    for (const id of ["sd-cycle", "sd-queue", "sd-state", "sd-source", "sd-confidence"]) {
+    for (const id of ["sd-cycle", "sd-queue", "sd-state", "sd-source", "sd-confidence", "sd-spc"]) {
       $(id).textContent = "–";
     }
 
@@ -444,13 +475,21 @@ function renderFloorMap(stations, bottleneck) {
 }
 
 function buildFloorMap(stations) {
-  const byZone = {};
-  for (const st of stations) (byZone[st.zone] ||= []).push(st);
-
   const el = $("floor-map");
   if (!el) return;
   el.innerHTML = "";
   fmNodes.clear();
+
+  const edges = (currentRunMeta && Array.isArray(currentRunMeta.edges)) ? currentRunMeta.edges : [];
+  const isDag = edges.some((e) => e.kind && e.kind !== "serial");
+  if (isDag) {
+    buildDagFloorMap(el, stations, edges);
+    fmBuilt = true;
+    return;
+  }
+
+  const byZone = {};
+  for (const st of stations) (byZone[st.zone] ||= []).push(st);
 
   for (const zone of ZONE_ORDER) {
     const zoneStations = byZone[zone];
@@ -500,6 +539,95 @@ function buildFloorMap(stations) {
     el.appendChild(block);
   }
   fmBuilt = true;
+}
+
+function buildDagFloorMap(el, stations, edges) {
+  const ids = stations.map((s) => s.station_id);
+  const idSet = new Set(ids);
+  const fwdEdges = edges.filter((e) => e.kind !== "rework" && idSet.has(e.src) && idSet.has(e.dst));
+  const reworkEdges = edges.filter((e) => e.kind === "rework" && idSet.has(e.src) && idSet.has(e.dst));
+
+  const col = Object.fromEntries(ids.map((id) => [id, 0]));
+  for (let pass = 0; pass < ids.length; pass++) {
+    let changed = false;
+    for (const e of fwdEdges) {
+      if (col[e.dst] <= col[e.src]) {
+        col[e.dst] = col[e.src] + 1;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+
+  const cols = new Map();
+  for (const st of stations) {
+    const c = col[st.station_id];
+    if (!cols.has(c)) cols.set(c, []);
+    cols.get(c).push(st);
+  }
+  const maxCol = Math.max(0, ...cols.keys());
+  const maxRows = Math.max(1, ...[...cols.values()].map((a) => a.length));
+  const colW = 84;
+  const rowH = 74;
+  const padX = 48;
+  const padY = 44;
+  const width = padX * 2 + maxCol * colW;
+  const height = padY * 2 + (maxRows - 1) * rowH + 36;
+
+  const pos = {};
+  for (const [c, list] of cols.entries()) {
+    const startY = padY + ((maxRows - list.length) * rowH) / 2;
+    list.forEach((st, rIdx) => {
+      pos[st.station_id] = { x: padX + c * colW, y: startY + rIdx * rowH };
+    });
+  }
+
+  const svgPaths = [];
+  for (const e of fwdEdges) {
+    const a = pos[e.src];
+    const b = pos[e.dst];
+    if (!a || !b) continue;
+    const mx = (a.x + b.x) / 2;
+    svgPaths.push(`<path class="dag-edge" d="M ${a.x} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x} ${b.y}"/>`);
+  }
+  for (const e of reworkEdges) {
+    const a = pos[e.src];
+    const b = pos[e.dst];
+    if (!a || !b) continue;
+    const ctrlY = Math.max(a.y, b.y) + 52;
+    const mx = (a.x + b.x) / 2;
+    svgPaths.push(`<path class="dag-edge is-rework" d="M ${a.x} ${a.y} Q ${mx} ${ctrlY}, ${b.x} ${b.y}"/>`);
+  }
+
+  const wrap = document.createElement("div");
+  wrap.className = "dag-wrap";
+  const canvas = document.createElement("div");
+  canvas.className = "dag-canvas";
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  canvas.innerHTML = `<svg class="dag-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${svgPaths.join("")}</svg>`;
+
+  for (const st of stations) {
+    const p = pos[st.station_id];
+    const node = document.createElement("button");
+    node.type = "button";
+    node.className = "fm-node dag-node is-last";
+    node.style.left = `${p.x}px`;
+    node.style.top = `${p.y}px`;
+    node.innerHTML =
+      `<span class="fm-circle">${st.station_id}</span>` +
+      `<span class="fm-ct">–</span>`;
+    node.addEventListener("click", () => {
+      selectedFloorStation = st.station_id;
+      const cur = lastSnapshot && lastSnapshot.stations.find((x) => x.station_id === st.station_id);
+      if (cur) renderStationDetailBar(cur);
+      if (lastSnapshot) updateFloorMap(lastSnapshot.stations, lastSnapshot.bottleneck);
+    });
+    canvas.appendChild(node);
+    fmNodes.set(st.station_id, { node, ct: node.querySelector(".fm-ct") });
+  }
+  wrap.appendChild(canvas);
+  el.appendChild(wrap);
 }
 
 function updateFloorMap(stations, bottleneck) {
@@ -562,6 +690,18 @@ function renderStationDetailBar(st) {
     : st.cycle_time_s.sensor_share != null
       ? `${Math.round(st.cycle_time_s.sensor_share * 100)}% sensor-derived`
       : "—";
+  const spcEl = $("sd-spc");
+  if (spcEl) {
+    if (!st.instrumented) {
+      spcEl.textContent = "n/a (dark)";
+    } else if (!st.spc || !st.spc.established) {
+      spcEl.textContent = "warming up";
+    } else if (st.spc.in_control) {
+      spcEl.textContent = `in control [${st.spc.lcl.toFixed(1)}–${st.spc.ucl.toFixed(1)}s]`;
+    } else {
+      spcEl.textContent = `OOC: ${(st.spc.recent_violations || []).join(", ")}`;
+    }
+  }
 }
 
 function updateKpis(snap) {
@@ -1562,6 +1702,20 @@ function updateStationAlerts(snap) {
       riskFlagState[st.station_id] = flagged;
     }
 
+    if (st.instrumented && st.spc && st.spc.established) {
+      const ooc = !st.spc.in_control && (st.spc.recent_violations || []).length > 0;
+      if (ooc && !spcAlertState[st.station_id]) {
+        pushAlert(
+          "warning",
+          `SPC violation — ${st.station_id}`,
+          `X-mR control chart out of control (${st.spc.recent_violations.join(", ")}); ` +
+            `bounds [${st.spc.lcl.toFixed(1)}s, ${st.spc.ucl.toFixed(1)}s].`,
+          snap.tick
+        );
+      }
+      spcAlertState[st.station_id] = ooc;
+    }
+
     // Sustained disruption: a station stuck BLOCKED or STARVED for many
     // consecutive ticks, not a one-tick blip. Fires once per streak, right
     // when it first crosses the threshold, not again every tick after.
@@ -1759,6 +1913,46 @@ $("ld-budget").addEventListener("input", (e) => {
   ldBudgetFetchTimer = setTimeout(fetchSensorPlacement, 250);
 });
 
+async function loadSources() {
+  const sel = $("mh-source");
+  if (!sel) return;
+  if (!sel.innerHTML) {
+    sel.innerHTML = '<option value="simpy_line30">SimPy Live — 30-Station Serial</option>';
+    sel.value = "simpy_line30";
+  }
+  try {
+    const resp = await fetch("/api/twin/sources");
+    if (resp.ok) {
+      const body = await resp.json();
+      const list = Array.isArray(body.sources) ? body.sources : [];
+      if (list.length > 0) {
+        sel.innerHTML = "";
+        for (const s of list) {
+          const opt = document.createElement("option");
+          opt.value = s.source_id;
+          opt.textContent = s.label;
+          sel.appendChild(opt);
+        }
+        if (body.active_source_id) sel.value = body.active_source_id;
+      }
+    }
+  } catch { /* keep fallback option */ }
+}
+
+if ($("mh-source")) {
+  $("mh-source").addEventListener("change", async (e) => {
+    const source_id = e.target.value;
+    try {
+      await fetch("/api/twin/source", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source_id }),
+      });
+    } catch { /* stream will re-announce on reconnect */ }
+  });
+}
+
+loadSources();
 loadEconomicsConfig();
 loadRiskThreshold();
 loadModelMetrics();
