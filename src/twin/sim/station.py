@@ -95,6 +95,10 @@ class Station:
         on_departure: Callable[[object, float, float, float], None] | None = None,
         breakdowns: BreakdownProfile | None = None,
         failure_rng: np.random.Generator | None = None,
+        out_bufs: list[simpy.Store] | None = None,
+        rework_targets: list[tuple[simpy.Store, str, float, int]] | None = None,
+        rework_rng: np.random.Generator | None = None,
+        on_rework_event: Callable[[str, str, bool], None] | None = None,
         _unsafe_fire_and_forget_put: bool = False,
         _unsafe_unconditional_state_set: bool = False,
         _unsafe_close_period_on_every_transition: bool = False,
@@ -104,6 +108,14 @@ class Station:
         self.zone = zone
         self.in_buf = in_buf
         self.out_buf = out_buf  # None for the last station: units simply vanish (sink)
+        self.out_bufs: list[simpy.Store] = (
+            list(out_bufs) if out_bufs is not None else ([out_buf] if out_buf is not None else [])
+        )
+        self.rework_targets: list[tuple[simpy.Store, str, float, int]] = (
+            list(rework_targets) if rework_targets is not None else []
+        )
+        self._rework_rng = rework_rng
+        self._on_rework_event = on_rework_event
         self.cycle_time_sampler = cycle_time_sampler
         self.instrumented = instrumented
         # Both None (the default) disables breakdowns entirely, which is what
@@ -230,7 +242,24 @@ class Station:
             if self.on_departure is not None:
                 self.on_departure(part, entered_at, exited_at, cycle_time)
 
-            if self.out_buf is None:
+            routed_rework = False
+            if self.rework_targets and self._rework_rng is not None:
+                visits: dict[str, int] = getattr(part, "visits", {})
+                for target_buf, target_sid, prob, max_visits in self.rework_targets:
+                    if visits.get(target_sid, 0) < max_visits and self._rework_rng.random() < prob:
+                        if len(target_buf.items) < target_buf.capacity:
+                            part.last_reworked_from = self.station_id  # type: ignore[attr-defined]
+                            yield target_buf.put(part)
+                            if self._on_rework_event is not None:
+                                self._on_rework_event(self.station_id, target_sid, True)
+                        elif self._on_rework_event is not None:
+                            self._on_rework_event(self.station_id, target_sid, False)
+                        routed_rework = True
+                        break
+            if routed_rework:
+                continue
+
+            if not self.out_bufs:
                 # Sink station: nothing downstream to block on.
                 continue
 
@@ -245,12 +274,31 @@ class Station:
             # --- Bug A guard ---
             # Issue the put HERE, while this unit is still occupying the
             # station, and wait for it before looping back for the next get().
-            put = self.out_buf.put(part)
+            if len(self.out_bufs) == 1:
+                put = self.out_bufs[0].put(part)
 
-            # --- Bug B guard, put-side ---
-            if self._unsafe_unconditional_state_set or not put.triggered:
-                self._set_state(StationState.BLOCKED)
-            yield put
+                # --- Bug B guard, put-side ---
+                if self._unsafe_unconditional_state_set or not put.triggered:
+                    self._set_state(StationState.BLOCKED)
+                yield put
+            else:
+                while True:
+                    avail = [b for b in self.out_bufs if len(b.items) < b.capacity]
+                    if avail:
+                        chosen = min(avail, key=lambda b: len(b.items))
+                        put = chosen.put(part)
+                        if self._unsafe_unconditional_state_set or not put.triggered:
+                            self._set_state(StationState.BLOCKED)
+                        yield put
+                        break
+                    self._set_state(StationState.BLOCKED)
+                    waiters = [
+                        b.wait_for_space() for b in self.out_bufs if hasattr(b, "wait_for_space")
+                    ]
+                    if waiters:
+                        yield simpy.AnyOf(self.env, waiters)
+                    else:
+                        yield self.env.timeout(0.1)
 
     def _work(self, cycle_time: float):
         """Spend `cycle_time` of PRODUCTIVE time on the current unit, pausing

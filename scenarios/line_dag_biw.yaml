@@ -1,0 +1,66 @@
+name: line_dag_biw
+seed: 2026
+
+stations:
+  - { id: B01,  zone: body,  base_cycle_time_s: 42.0, cv: 0.14, buffer_capacity: 5, instrumented: true }
+  - { id: B02,  zone: body,  base_cycle_time_s: 44.0, cv: 0.15, buffer_capacity: 5, instrumented: true }
+  - { id: B03A, zone: body,  base_cycle_time_s: 76.0, cv: 0.16, buffer_capacity: 4, instrumented: true }
+  - { id: B03B, zone: body,  base_cycle_time_s: 76.0, cv: 0.16, buffer_capacity: 4, instrumented: false }
+  - { id: B04,  zone: body,  base_cycle_time_s: 43.0, cv: 0.14, buffer_capacity: 5, instrumented: true }
+  - { id: F01,  zone: body,  base_cycle_time_s: 40.0, cv: 0.12, buffer_capacity: 4, instrumented: true }
+  - { id: M05,  zone: body,  base_cycle_time_s: 45.0, cv: 0.15, buffer_capacity: 6, instrumented: false }
+  - { id: P06,  zone: paint, base_cycle_time_s: 48.0, cv: 0.18, buffer_capacity: 5, instrumented: true }
+  - { id: P07,  zone: paint, base_cycle_time_s: 50.0, cv: 0.18, buffer_capacity: 5, instrumented: false }
+  - { id: T08,  zone: final, base_cycle_time_s: 46.0, cv: 0.20, buffer_capacity: 5, instrumented: true }
+  - { id: T09,  zone: final, base_cycle_time_s: 52.0, cv: 0.22, buffer_capacity: 5, instrumented: false }
+  - { id: T10,  zone: final, base_cycle_time_s: 47.0, cv: 0.18, buffer_capacity: 5, instrumented: true }
+  - { id: Q11,  zone: final, base_cycle_time_s: 44.0, cv: 0.16, buffer_capacity: 5, instrumented: true }
+  - { id: R12,  zone: final, base_cycle_time_s: 55.0, cv: 0.20, buffer_capacity: 4, instrumented: true }
+  - { id: T13,  zone: final, base_cycle_time_s: 45.0, cv: 0.16, buffer_capacity: 5, instrumented: true }
+  - { id: Q14,  zone: final, base_cycle_time_s: 42.0, cv: 0.14, buffer_capacity: 5, instrumented: true }
+
+edges:
+  - { src: B01,  dst: B02,  kind: serial }
+  - { src: B02,  dst: B03A, kind: parallel }
+  - { src: B02,  dst: B03B, kind: parallel }
+  - { src: B03A, dst: B04,  kind: merge }
+  - { src: B03B, dst: B04,  kind: merge }
+  - { src: B04,  dst: M05,  kind: merge }
+  - { src: F01,  dst: M05,  kind: merge }
+  - { src: M05,  dst: P06,  kind: serial }
+  - { src: P06,  dst: P07,  kind: serial }
+  - { src: P07,  dst: T08,  kind: serial }
+  - { src: T08,  dst: T09,  kind: serial }
+  - { src: T09,  dst: T10,  kind: serial }
+  - { src: T10,  dst: Q11,  kind: serial }
+  - { src: Q11,  dst: T13,  kind: serial }
+  - { src: T13,  dst: Q14,  kind: serial }
+  - { src: Q11,  dst: R12,  kind: rework, rework_prob: 0.08, max_visits: 2 }
+  - { src: R12,  dst: T09,  kind: merge }
+
+dark_stations: [B03B, M05, P07, T09]
+
+variants:
+  - { id: sedan, weight: 0.55, zone_multipliers: { body: 0.94, paint: 0.96, final: 0.96 } }
+  - { id: suv,   weight: 0.30, zone_multipliers: { body: 1.04, paint: 1.06, final: 1.04 } }
+  - { id: ev,    weight: 0.15, zone_multipliers: { body: 1.12, paint: 1.02, final: 1.10 } }
+
+bottleneck:
+  station_id: T09
+  cycle_time_multiplier: 1.18
+
+condition:
+  update_interval_s: 60.0
+  temporal_phi: 0.85
+  spatial_alpha: 0.55
+  sigma: 0.18
+
+breakdowns:
+  mtbf_productive_s: 1600.0
+  detect_s: 22.0
+  mttr_s: 110.0
+
+sensor_gap_weights:
+  w_down: 1.0
+  w_up: 0.35
+  lambda: 0.15

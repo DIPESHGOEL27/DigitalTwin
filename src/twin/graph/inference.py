@@ -47,6 +47,24 @@ def _build_path_weights(station_ids: list[str], w_down: float, w_up: float) -> n
     return W
 
 
+def _build_graph_weights(
+    station_ids: list[str],
+    w_down: float,
+    w_up: float,
+    edges: list[tuple[str, str]] | None = None,
+) -> np.ndarray:
+    if edges is None:
+        return _build_path_weights(station_ids, w_down, w_up)
+    idx = {sid: i for i, sid in enumerate(station_ids)}
+    n = len(station_ids)
+    W = np.zeros((n, n))
+    for src, dst in edges:
+        if src in idx and dst in idx and src != dst:
+            W[idx[dst], idx[src]] += w_down
+            W[idx[src], idx[dst]] += w_up
+    return W
+
+
 def harmonic_extension(
     station_ids: list[str],
     dark_stations: set[str],
@@ -56,17 +74,20 @@ def harmonic_extension(
     w_down: float = 1.0,
     w_up: float = 0.35,
     lam: float = 0.15,
+    edges: list[tuple[str, str]] | None = None,
 ) -> list[InferenceResult]:
     """`observed_values` must cover every station NOT in `dark_stations`.
     `prior_values` must cover every station IN `dark_stations`.
     """
     n = len(station_ids)
     idx = {sid: i for i, sid in enumerate(station_ids)}
-    W = _build_path_weights(station_ids, w_down, w_up)
+    dark_idx = [idx[s] for s in station_ids if s in dark_stations]
+    if not dark_idx:
+        return []
+    W = _build_graph_weights(station_ids, w_down, w_up, edges=edges)
     D = np.diag(W.sum(axis=1))
     A = D - W + lam * np.eye(n)
 
-    dark_idx = [idx[s] for s in station_ids if s in dark_stations]
     light_idx = [idx[s] for s in station_ids if s not in dark_stations]
     dark_ids_ordered = [station_ids[i] for i in dark_idx]
 

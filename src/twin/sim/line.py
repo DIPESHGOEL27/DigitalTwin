@@ -22,15 +22,17 @@ model conveyor transit as a simulated process.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
+from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import simpy
 import yaml
 
-from twin.contracts import StationState, UnitEvent, Zone
+from twin.contracts import EdgeSpec, StationState, UnitEvent, Zone
 from twin.sim.dists import sample_cycle_time
 from twin.sim.rng import make_station_generators
 from twin.sim.station import BreakdownProfile, Station
@@ -53,6 +55,67 @@ ARRIVAL_SLACK_FACTOR = 1.08
 class _Part:
     unit_id: int
     variant: str
+    visits: dict[str, int] = field(default_factory=dict)
+    last_reworked_from: str | None = None
+
+
+class _SignalStore(simpy.Store):
+    """simpy.Store that notifies space waiters whenever an item is consumed."""
+
+    def __init__(self, env: simpy.Environment, capacity: int | float = float("inf")) -> None:
+        super().__init__(env, capacity=capacity)
+        self._space_waiters: list[simpy.Event] = []
+
+    def wait_for_space(self) -> simpy.Event:
+        ev = self._env.event()
+        self._space_waiters.append(ev)
+        return ev
+
+    def _do_get(self, event: simpy.resources.store.StoreGet) -> None:
+        super()._do_get(event)
+        if event.triggered and self._space_waiters:
+            waiters = self._space_waiters
+            self._space_waiters = []
+            for w in waiters:
+                if not w.triggered:
+                    w.succeed()
+
+
+def _compute_dag_metadata(
+    station_ids: list[str], edges: list[EdgeSpec]
+) -> tuple[list[str], dict[str, list[str]], list[str]]:
+    order_rank = {sid: i for i, sid in enumerate(station_ids)}
+    fwd_adj: dict[str, list[str]] = {sid: [] for sid in station_ids}
+    predecessors_of: dict[str, list[str]] = {sid: [] for sid in station_ids}
+    in_deg_fwd: dict[str, int] = dict.fromkeys(station_ids, 0)
+    in_deg_all: dict[str, int] = dict.fromkeys(station_ids, 0)
+
+    for e in edges:
+        if e.src not in order_rank or e.dst not in order_rank:
+            continue
+        in_deg_all[e.dst] += 1
+        if e.kind != "rework":
+            fwd_adj[e.src].append(e.dst)
+            predecessors_of[e.dst].append(e.src)
+            in_deg_fwd[e.dst] += 1
+
+    queue: deque[str] = deque(sid for sid in station_ids if in_deg_fwd[sid] == 0)
+    topo_order: list[str] = []
+    while queue:
+        sid = queue.popleft()
+        topo_order.append(sid)
+        for nxt in fwd_adj[sid]:
+            in_deg_fwd[nxt] -= 1
+            if in_deg_fwd[nxt] == 0:
+                queue.append(nxt)
+
+    if len(topo_order) != len(station_ids):
+        raise ValueError("cycle detected in forward edges")
+
+    entry_stations = [sid for sid in topo_order if in_deg_all[sid] == 0]
+    if not entry_stations and topo_order:
+        entry_stations = [topo_order[0]]
+    return topo_order, predecessors_of, entry_stations
 
 
 @dataclass(frozen=True)
@@ -155,6 +218,21 @@ class LineConfig:
     # and a differently-instrumented site could not retune the operator from
     # config. Now genuinely config-driven.
     sensor_gap_weights: dict[str, float]
+    edges: list[EdgeSpec] = field(default_factory=list)
+    topo_order: list[str] = field(default_factory=list)
+    predecessors_of: dict[str, list[str]] = field(default_factory=dict)
+    topology_type: Literal["serial", "dag"] = "serial"
+    entry_stations: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if not self.edges and len(self.station_ids) >= 2:
+            self.edges = [
+                EdgeSpec(src=s0, dst=s1, kind="serial") for s0, s1 in pairwise(self.station_ids)
+            ]
+        if not self.topo_order:
+            self.topo_order, self.predecessors_of, self.entry_stations = _compute_dag_metadata(
+                self.station_ids, self.edges
+            )
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> LineConfig:
@@ -166,19 +244,45 @@ class LineConfig:
         base_cycle_time_of: dict[str, float] = {}
         cv_of: dict[str, float] = {}
         buffer_capacity_of: dict[str, int] = {}
+        dark_stations: set[str] = set(raw.get("dark_stations") or [])
 
-        for zone_name, zcfg in raw["zones"].items():
-            zone = Zone(zone_name)
-            lo, hi = zcfg["station_range"]
-            for n in range(lo, hi + 1):
-                sid = f"S{n:02d}"
+        if "stations" in raw:
+            for scfg in raw["stations"]:
+                sid = str(scfg["id"])
                 station_ids.append(sid)
-                zone_of[sid] = zone
-                base_cycle_time_of[sid] = float(zcfg["base_cycle_time_s"])
-                cv_of[sid] = float(zcfg["cv"])
-                buffer_capacity_of[sid] = int(zcfg["buffer_capacity"])
+                zone_of[sid] = Zone(scfg["zone"])
+                base_cycle_time_of[sid] = float(scfg["base_cycle_time_s"])
+                cv_of[sid] = float(scfg["cv"])
+                buffer_capacity_of[sid] = int(scfg["buffer_capacity"])
+                if not scfg.get("instrumented", True):
+                    dark_stations.add(sid)
+        else:
+            for zone_name, zcfg in raw["zones"].items():
+                zone = Zone(zone_name)
+                lo, hi = zcfg["station_range"]
+                for n in range(lo, hi + 1):
+                    sid = f"S{n:02d}"
+                    station_ids.append(sid)
+                    zone_of[sid] = zone
+                    base_cycle_time_of[sid] = float(zcfg["base_cycle_time_s"])
+                    cv_of[sid] = float(zcfg["cv"])
+                    buffer_capacity_of[sid] = int(zcfg["buffer_capacity"])
+            station_ids.sort(key=lambda s: int(s[1:]))
 
-        station_ids.sort(key=lambda s: int(s[1:]))
+        raw_edges = raw.get("edges")
+        if raw_edges:
+            edges = [EdgeSpec(**e) for e in raw_edges]
+            topology_type: Literal["serial", "dag"] = (
+                "serial"
+                if all(e.kind == "serial" for e in edges)
+                and [(e.src, e.dst) for e in edges] == list(pairwise(station_ids))
+                else "dag"
+            )
+        else:
+            edges = [EdgeSpec(src=s0, dst=s1, kind="serial") for s0, s1 in pairwise(station_ids)]
+            topology_type = "serial"
+
+        topo_order, predecessors_of, entry_stations = _compute_dag_metadata(station_ids, edges)
 
         variant_zone_multiplier: dict[str, dict[Zone, float]] = {}
         for v in raw["variants"]:
@@ -223,7 +327,7 @@ class LineConfig:
             base_cycle_time_of=base_cycle_time_of,
             cv_of=cv_of,
             buffer_capacity_of=buffer_capacity_of,
-            dark_stations=set(raw["dark_stations"]),
+            dark_stations=dark_stations,
             bottleneck_station_id=raw["bottleneck"]["station_id"],
             bottleneck_multiplier=float(raw["bottleneck"]["cycle_time_multiplier"]),
             variants=raw["variants"],
@@ -231,6 +335,11 @@ class LineConfig:
             condition=condition,
             breakdowns=breakdowns,
             sensor_gap_weights=sensor_gap_weights,
+            edges=edges,
+            topo_order=topo_order,
+            predecessors_of=predecessors_of,
+            topology_type=topology_type,
+            entry_stations=entry_stations,
         )
 
     @property
@@ -247,6 +356,8 @@ class Line:
         self.stations: dict[str, Station] = {}
         self.events: list[UnitEvent] = []
         self._next_unit_id = 0
+        self.reworked_units = 0
+        self.rework_overflow_scrap = 0
 
         # Live-adjustable per-station multiplier, separate from the static
         # scenario config, so Phase 6's control endpoint can perturb a
@@ -270,24 +381,47 @@ class Line:
         # must see the IDENTICAL failure and drift sequence so those cancel
         # exactly in the paired difference (diagnostic/ground_truth.py).
         self._failure_rngs = make_station_generators(config.seed + 30_000, config.station_ids)
+        self._rework_rngs = make_station_generators(config.seed + 50_000, config.station_ids)
         self._condition_rng = np.random.default_rng(config.seed + 40_000)
 
-        self._station_index = {sid: i for i, sid in enumerate(config.station_ids)}
+        ordered_ids = config.topo_order or config.station_ids
+        self._station_index = {sid: i for i, sid in enumerate(ordered_ids)}
         self.condition: ConditionField | None = (
-            ConditionField(len(config.station_ids), config.condition, self._condition_rng)
+            ConditionField(len(ordered_ids), config.condition, self._condition_rng)
             if config.condition.enabled
             else None
         )
 
-        buffers: dict[str, simpy.Store] = {
-            sid: simpy.Store(env, capacity=config.buffer_capacity_of[sid])
+        buffers: dict[str, _SignalStore] = {
+            sid: _SignalStore(env, capacity=config.buffer_capacity_of[sid])
             for sid in config.station_ids
         }
 
-        for i, sid in enumerate(config.station_ids):
+        fwd_out_edges: dict[str, list[EdgeSpec]] = {sid: [] for sid in config.station_ids}
+        rework_out_edges: dict[str, list[EdgeSpec]] = {sid: [] for sid in config.station_ids}
+        for e in config.edges:
+            if e.src in buffers and e.dst in buffers:
+                if e.kind == "rework":
+                    rework_out_edges[e.src].append(e)
+                else:
+                    fwd_out_edges[e.src].append(e)
+
+        def on_rework_event(from_sid: str, target_sid: str, accepted: bool) -> None:
+            if accepted:
+                self.reworked_units += 1
+            else:
+                self.rework_overflow_scrap += 1
+
+        for sid in ordered_ids:
+            i = self._station_index[sid]
             in_buf = buffers[sid]
-            is_last = i + 1 >= len(config.station_ids)
-            out_buf = None if is_last else buffers[config.station_ids[i + 1]]
+            out_bufs = [buffers[e.dst] for e in fwd_out_edges[sid]]
+            out_buf = out_bufs[0] if len(out_bufs) == 1 else None
+            is_last = len(out_bufs) == 0
+            rework_targets = [
+                (buffers[e.dst], e.dst, e.rework_prob, e.max_visits)
+                for e in rework_out_edges[sid]
+            ]
             zone = config.zone_of[sid]
             base_cycle = config.base_cycle_time_of[sid]
             cv = config.cv_of[sid]
@@ -324,6 +458,10 @@ class Line:
                     part: object, entered_at: float, exited_at: float, cycle_time: float
                 ) -> None:
                     assert isinstance(part, _Part)
+                    visit_num = part.visits.get(_sid, 0) + 1
+                    part.visits[_sid] = visit_num
+                    reworked_from = part.last_reworked_from
+                    part.last_reworked_from = None
                     self.events.append(
                         UnitEvent(
                             unit_id=part.unit_id,
@@ -335,7 +473,9 @@ class Line:
                             cycle_time_s=cycle_time,
                             transfer_delay_s=delay,
                             state_at_exit=StationState.WORKING,
-                            risk_at_exit=None,  # risk layer does not exist until Phase 8
+                            risk_at_exit=None,
+                            visit_number=visit_num,
+                            reworked_from=reworked_from,
                         )
                     )
 
@@ -347,6 +487,10 @@ class Line:
                 zone=zone,
                 in_buf=in_buf,
                 out_buf=out_buf,
+                out_bufs=out_bufs,
+                rework_targets=rework_targets,
+                rework_rng=self._rework_rngs[sid],
+                on_rework_event=on_rework_event,
                 cycle_time_sampler=sampler,
                 instrumented=sid in config.instrumented_stations,
                 on_departure=make_on_departure(sid, zone),
@@ -354,7 +498,9 @@ class Line:
                 failure_rng=self._failure_rngs[sid],
             )
 
-        self._source_buf = buffers[config.station_ids[0]]
+        entry_ids = config.entry_stations or [ordered_ids[0]]
+        self._source_bufs = [buffers[sid] for sid in entry_ids]
+        self._source_buf = self._source_bufs[0]
         self._source_process = env.process(self._source())
         if self.condition is not None:
             self._condition_process = env.process(self._drift_condition())
@@ -420,15 +566,18 @@ class Line:
         arrival-rate distribution of the actual upstream process (parts
         kitting, prior line segment, etc.), which this project does not have.
         """
-        first_station = self.config.station_ids[0]
+        first_station = (self.config.entry_stations or self.config.station_ids)[0]
         arrival_mean = self.config.base_cycle_time_of[first_station] * ARRIVAL_SLACK_FACTOR
         arrival_cv = self.config.cv_of[first_station]
 
+        idx = 0
         while True:
             variant = self._pick_variant()
             part = _Part(unit_id=self._next_unit_id, variant=variant)
             self._next_unit_id += 1
-            yield self._source_buf.put(part)
+            target_buf = self._source_bufs[idx % len(self._source_bufs)]
+            idx += 1
+            yield target_buf.put(part)
             yield self.env.timeout(sample_cycle_time(self._arrival_rng, arrival_mean, arrival_cv))
 
     def time_in_state(self, station_id: str) -> dict[StationState, float]:

@@ -167,3 +167,35 @@ def test_more_dark_neighbors_reduces_sensor_share() -> None:
     # from any observed station.
     assert shares["S04"] < shares["S02"]
     assert shares["S04"] < shares["S06"]
+
+
+def test_harmonic_extension_on_parallel_diamond_graph_satisfies_both_identities() -> None:
+    edges = [("A", "B1"), ("A", "B2"), ("B1", "C"), ("B2", "C")]
+    station_ids = ["A", "B1", "B2", "C"]
+    res = harmonic_extension(
+        station_ids,
+        dark_stations={"B1", "B2"},
+        observed_values={"A": 10.0, "C": 30.0},
+        prior_values={"B1": 0.0, "B2": 0.0},
+        w_down=1.0,
+        w_up=1.0,
+        lam=0.0,
+        edges=edges,
+    )
+    by_id = {r.station_id: r for r in res}
+    assert by_id["B1"].value == pytest.approx(20.0, abs=1e-9)
+    assert by_id["B2"].value == pytest.approx(20.0, abs=1e-9)
+
+    res2 = harmonic_extension(
+        station_ids,
+        dark_stations={"B1", "B2"},
+        observed_values={"A": 42.0, "C": 42.0},
+        prior_values={"B1": 42.0, "B2": 42.0},
+        w_down=1.0,
+        w_up=0.35,
+        lam=0.15,
+        edges=edges,
+    )
+    for r in res2:
+        assert r.value == pytest.approx(42.0, abs=1e-9)
+        assert 0.0 < r.sensor_share < 1.0

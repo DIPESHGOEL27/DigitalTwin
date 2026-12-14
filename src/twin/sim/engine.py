@@ -35,6 +35,7 @@ from twin.contracts import (
     RiskDriver,
     RunMeta,
     Snapshot,
+    SourceInfo,
     StationSnapshot,
     TaggedValue,
     ValueSource,
@@ -160,6 +161,9 @@ class Engine:
         self.fault_detail: str | None = None
         self.run_id = str(uuid.uuid4())
         self._t0: float | None = None  # set on first loop iteration (needs a running loop)
+        self._structural_edges: list[tuple[str, str]] = [
+            (e.src, e.dst) for e in config.edges if e.kind != "rework"
+        ]
         self.run_meta = RunMeta(
             run_id=self.run_id,
             seed=config.seed,
@@ -167,6 +171,14 @@ class Engine:
             station_count=len(config.station_ids),
             instrumented_count=len(config.instrumented_stations),
             started_at_unix=time.time(),
+            edges=config.edges,
+            source_info=SourceInfo(
+                source_id="simpy",
+                kind="simpy",
+                label=f"SimPy ({config.name})",
+                description="Discrete-event SimPy assembly line simulation",
+                status="running",
+            ),
         )
         if not initial:
             # Draining stale commands from a previous run's queue -- a control
@@ -317,8 +329,12 @@ class Engine:
         upstream neighbor's score from the SAME scoring pass, not a stale one.
         """
         assert self._risk_scorer is not None
-        for i, sid in enumerate(self.config.station_ids):
-            upstream = self.config.station_ids[i - 1] if i > 0 else None
+        ordered_ids = self.config.topo_order or self.config.station_ids
+        for i, sid in enumerate(ordered_ids):
+            preds = self.config.predecessors_of.get(sid) or (
+                [ordered_ids[i - 1]] if i > 0 else []
+            )
+            upstream = preds[0] if preds else None
             is_dark = sid in self.config.dark_stations
             inf = self._last_inference.get(sid) if is_dark else None
             inferred_ct = (
@@ -331,6 +347,7 @@ class Engine:
                 self.line.stations[sid],
                 upstream,
                 inferred_cycle_time_s=inferred_ct,
+                upstream_station_ids=preds,
             )
             if is_dark:
                 share = inf.sensor_share if inf is not None else 0.0
@@ -391,6 +408,7 @@ class Engine:
             prior,
             budget,
             weights=self.config.sensor_gap_weights,
+            edges=self._structural_edges,
         )
 
     def _compute_inference(self) -> None:
@@ -406,6 +424,7 @@ class Engine:
             self.config.dark_stations,
             observed,
             prior,
+            edges=self._structural_edges,
             **self.config.sensor_gap_weights,
         )
         self._last_inference = {r.station_id: r for r in results}

@@ -26,6 +26,7 @@ def greedy_sensor_placement(
     budget: int,
     *,
     weights: dict[str, float] | None = None,
+    edges: list[tuple[str, str]] | None = None,
 ) -> list[str]:
     """Returns up to `budget` currently-dark station ids, in the order they
     would be most valuable to instrument -- greedily, recomputing the full
@@ -46,7 +47,12 @@ def greedy_sensor_placement(
         if not remaining_dark:
             break
         results = harmonic_extension(
-            station_ids, remaining_dark, working_observed, remaining_prior, **kw
+            station_ids,
+            remaining_dark,
+            working_observed,
+            remaining_prior,
+            edges=edges,
+            **kw,
         )
         # Greedily pick the station currently LEAST explained by real sensor
         # evidence -- the one relying most on its prior.
