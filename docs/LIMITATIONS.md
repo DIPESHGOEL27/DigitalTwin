@@ -66,11 +66,7 @@ is scored against — but this has not been decomposed further, and the curve is
 not reframed to sound better. See `docs/phases/phase-09-sensor-gaps-genealogy.md` and
 `docs/phases/degradation_curve.csv`.
 
-**Model B's live risk-scoring features still read ground-truth cycle times for every station,
-including dark ones — not this phase's inferred values.** The dashboard's dark-station *display*
-value is honestly `INFERRED`; the risk *model's input features* are not yet wired to that inferred
-value and instead read the simulator's internal ground truth for feature extraction. Closing this
-gap is the first named item for whoever continues this project past Phase 10.
+**Dark-station ML risk closure (resolved in v2):** Previously Model B's live risk-scoring features read ground-truth cycle times for dark stations. As of v2, `FeatureExtractor` and `StationRiskScorer` consume `harmonic_extension`'s inferred cycle times for dark stations and tag their `defect_risk` output `ValueSource.INFERRED` with exact `sensor_share` confidence. Remaining boundary: the synthetic training generator still simulates full-line ground truth before masked evaluation on Config E.
 
 ## Defect genealogy (Phase 9)
 
