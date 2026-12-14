@@ -251,6 +251,8 @@ def main() -> None:
     }
 
     # --- Partial-observability eval: mask the 8 dark stations from line30.yaml ---
+    from collections import deque
+
     from twin.graph.inference import harmonic_extension
     from twin.sim.line import LineConfig
 
@@ -265,7 +267,10 @@ def main() -> None:
     X_test_masked = X_test.to_numpy().copy()
     X_test_prior = X_test.to_numpy().copy()
 
-    # Map each test row position (0..len(test_df)-1) by tick -> {sid: row_pos}
+    # Map each test row position (0..len(test_df)-1) by tick -> {sid: row_pos}.
+    # Rows are event-driven departures (only a few stations finish per tick),
+    # so we mirror Engine._observed_and_prior_cycle_times() by tracking each
+    # wired station's rolling recent mean z-score across ticks.
     tick_arr = test_df["tick"].to_numpy()
     sid_arr = test_df["station_id"].to_numpy()
     ct_arr = X_test_masked[:, ct_col_idx]
@@ -273,13 +278,20 @@ def main() -> None:
     for pos, (tk, sid) in enumerate(zip(tick_arr, sid_arr, strict=True)):
         by_tick.setdefault(int(tk), {})[str(sid)] = pos
 
-    for sid_map in by_tick.values():
-        observed_z = {sid: float(ct_arr[sid_map[sid]]) for sid in wired_ids if sid in sid_map}
-        if len(observed_z) == len(wired_ids):
+    recent_z: dict[str, deque[float]] = {sid: deque(maxlen=20) for sid in wired_ids}
+    observed_mean_z: dict[str, float] = dict.fromkeys(wired_ids, 0.0)
+    for tk in sorted(by_tick):
+        sid_map = by_tick[tk]
+        for sid in wired_ids:
+            if sid in sid_map:
+                dq = recent_z[sid]
+                dq.append(float(ct_arr[sid_map[sid]]))
+                observed_mean_z[sid] = sum(dq) / len(dq)
+        if any(sid in sid_map for sid in dark_set):
             inferred = harmonic_extension(
                 scenario_cfg.station_ids,
                 dark_set,
-                observed_z,
+                observed_mean_z,
                 prior_z,
                 **scenario_cfg.sensor_gap_weights,
             )
@@ -311,6 +323,13 @@ def main() -> None:
         print(f"  -> Model B reaches {pr_auc_over_ceiling_pct:.1f}% of the ceiling (100%=optimal)")
     print(f"Single-feature cycle_time_z baseline PR-AUC:         {baseline_pr_auc:.4f}")
     print(f"Lift over single-feature baseline: {lift_pct:+.1f}%")
+    po = metrics["partial_observability_eval"]
+    print(
+        f"Masked dark-station eval ({po['station_count'] - po['dark_station_count']}/"
+        f"{po['station_count']} wired): "
+        f"inferred PR-AUC={po['pr_auc_inferred']:.4f} "
+        f"(ROC-AUC={po['roc_auc_inferred']:.4f}, zone-prior PR-AUC={po['pr_auc_zone_prior']:.4f})"
+    )
     print()
     print(f"At threshold {threshold:.2f} (MCC-tuned on config D):")
     print(f"  precision={precision:.4f}  recall={recall:.4f}  "

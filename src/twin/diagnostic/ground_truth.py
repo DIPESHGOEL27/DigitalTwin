@@ -24,6 +24,7 @@ really the bottleneck", not an artifact of comparing two different runs.
 
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -54,7 +55,7 @@ def _throughput_uph(config: LineConfig, seed: int, duration: float, sink_id: str
     if seed != config.seed:
         config = _with_seed(config, seed)
     env = simpy.Environment()
-    line = Line(env, config)
+    line = Line(env, config, record_events=False)
     env.run(until=duration)
     return line.stations[sink_id].units_completed / duration * 3600.0
 
@@ -100,6 +101,7 @@ def measure_sensitivity(
     seeds: list[int] | None = None,
     duration: float = DEFAULT_DURATION_S,
     sink_id: str | None = None,
+    _baseline_cache: dict[int, float] | None = None,
 ) -> SensitivityResult:
     """Perturb `station_id`'s mean cycle time by `delta_frac`, replicate across
     `seeds`, and return the sensitivity coefficient with a bootstrap CI.
@@ -117,7 +119,11 @@ def measure_sensitivity(
 
     samples: list[float] = []
     for seed in seeds:
-        baseline_uph = _throughput_uph(config, seed, duration, sink_id)
+        baseline_uph = (
+            _baseline_cache[seed]
+            if _baseline_cache is not None and seed in _baseline_cache
+            else _throughput_uph(config, seed, duration, sink_id)
+        )
         perturbed_uph = _throughput_uph(perturbed_config, seed, duration, sink_id)
         sensitivity = (perturbed_uph - baseline_uph) / delta_cycle_time_s
         samples.append(sensitivity)
@@ -136,6 +142,21 @@ def measure_sensitivity(
     )
 
 
+def _eval_station_task(
+    args: tuple[LineConfig, str, float, list[int], float, str, dict[int, float]],
+) -> SensitivityResult:
+    cfg, sid, delta_frac, seeds, duration, sink_id, baseline_cache = args
+    return measure_sensitivity(
+        cfg,
+        sid,
+        delta_frac=delta_frac,
+        seeds=seeds,
+        duration=duration,
+        sink_id=sink_id,
+        _baseline_cache=baseline_cache,
+    )
+
+
 def measure_all_stations(
     config: LineConfig,
     *,
@@ -143,14 +164,46 @@ def measure_all_stations(
     seeds: list[int] | None = None,
     duration: float = DEFAULT_DURATION_S,
     station_ids: list[str] | None = None,
+    parallel: bool = False,
 ) -> list[SensitivityResult]:
     """`station_ids` restricts which stations are measured -- useful for a fast
     spot-check in tests. Omit it (or pass all 30) for a real ground-truth run,
     since the ranking is only meaningful once every candidate has been tried.
     """
     targets = station_ids if station_ids is not None else config.station_ids
+    used_seeds = seeds if seeds is not None else list(range(1, 21))
+    sink_id = config.station_ids[-1]
+    if parallel and len(targets) > 1:
+        with ProcessPoolExecutor() as pool:
+            base_vals = list(
+                pool.map(
+                    _throughput_uph,
+                    [config] * len(used_seeds),
+                    used_seeds,
+                    [duration] * len(used_seeds),
+                    [sink_id] * len(used_seeds),
+                )
+            )
+            baseline_cache = dict(zip(used_seeds, base_vals, strict=True))
+            tasks = [
+                (config, sid, delta_frac, used_seeds, duration, sink_id, baseline_cache)
+                for sid in targets
+            ]
+            return list(pool.map(_eval_station_task, tasks))
+
+    baseline_cache = {
+        seed: _throughput_uph(config, seed, duration, sink_id) for seed in used_seeds
+    }
     return [
-        measure_sensitivity(config, sid, delta_frac=delta_frac, seeds=seeds, duration=duration)
+        measure_sensitivity(
+            config,
+            sid,
+            delta_frac=delta_frac,
+            seeds=used_seeds,
+            duration=duration,
+            sink_id=sink_id,
+            _baseline_cache=baseline_cache,
+        )
         for sid in targets
     ]
 
@@ -168,6 +221,7 @@ def shifting_trace(
     seeds: list[int] | None = None,
     duration: float = DEFAULT_DURATION_S,
     station_ids: list[str] | None = None,
+    parallel: bool = False,
 ) -> list[tuple[dict[str, float], str]]:
     """For each variant-weight point in the sweep, return the ground-truth
     station at that point. Demonstrates a genuinely shifting bottleneck driven
@@ -190,6 +244,7 @@ def shifting_trace(
             seeds=seeds,
             duration=duration,
             station_ids=station_ids,
+            parallel=parallel,
         )
         trace.append((weights, ground_truth_station(results)))
     return trace

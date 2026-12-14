@@ -145,10 +145,6 @@ function connect() {
     const readOnly = srcInfo ? !srcInfo.supports_control : false;
     if ($("ctl-apply")) $("ctl-apply").disabled = readOnly;
     if ($("ctl-mult")) $("ctl-mult").disabled = readOnly;
-    if (readOnly && $("ctl-ack")) {
-      $("ctl-ack").dataset.status = "";
-      $("ctl-ack").textContent = "Read-only historian replay — live perturbation disabled.";
-    }
     stationOrder = [];
     if ($("ctl-station")) $("ctl-station").innerHTML = "";
     // A restart resets the engine's own counters, so the client's rolling
@@ -205,8 +201,9 @@ function connect() {
     $("ctl-mult").value = 1.0;
     $("ctl-mult-val").textContent = "1.0×";
     const ackEl = $("ctl-ack");
-    ackEl.textContent = "";
+    ackEl.textContent = readOnly ? "Read-only historian replay — live perturbation disabled." : "";
     ackEl.dataset.status = "";
+    fetchSensorPlacement();
     const narrationEl = $("ctl-narration");
     narrationEl.innerHTML = "";
     narrationEl.hidden = true;
@@ -582,13 +579,22 @@ function buildDagFloorMap(el, stations, edges) {
     });
   }
 
+  const svgDefs =
+    `<defs>` +
+    `<marker id="dag-arrow" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">` +
+    `<path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="currentColor"/>` +
+    `</marker>` +
+    `<marker id="dag-arrow-rework" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">` +
+    `<path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="var(--purple)"/>` +
+    `</marker>` +
+    `</defs>`;
   const svgPaths = [];
   for (const e of fwdEdges) {
     const a = pos[e.src];
     const b = pos[e.dst];
     if (!a || !b) continue;
     const mx = (a.x + b.x) / 2;
-    svgPaths.push(`<path class="dag-edge" d="M ${a.x} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x} ${b.y}"/>`);
+    svgPaths.push(`<path class="dag-edge" marker-end="url(#dag-arrow)" d="M ${a.x} ${a.y} C ${mx} ${a.y}, ${mx} ${b.y}, ${b.x} ${b.y}"/>`);
   }
   for (const e of reworkEdges) {
     const a = pos[e.src];
@@ -596,7 +602,7 @@ function buildDagFloorMap(el, stations, edges) {
     if (!a || !b) continue;
     const ctrlY = Math.max(a.y, b.y) + 52;
     const mx = (a.x + b.x) / 2;
-    svgPaths.push(`<path class="dag-edge is-rework" d="M ${a.x} ${a.y} Q ${mx} ${ctrlY}, ${b.x} ${b.y}"/>`);
+    svgPaths.push(`<path class="dag-edge is-rework" marker-end="url(#dag-arrow-rework)" d="M ${a.x} ${a.y} Q ${mx} ${ctrlY}, ${b.x} ${b.y}"/>`);
   }
 
   const wrap = document.createElement("div");
@@ -605,7 +611,7 @@ function buildDagFloorMap(el, stations, edges) {
   canvas.className = "dag-canvas";
   canvas.style.width = `${width}px`;
   canvas.style.height = `${height}px`;
-  canvas.innerHTML = `<svg class="dag-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${svgPaths.join("")}</svg>`;
+  canvas.innerHTML = `<svg class="dag-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${svgDefs}${svgPaths.join("")}</svg>`;
 
   for (const st of stations) {
     const p = pos[st.station_id];
@@ -1468,11 +1474,20 @@ function updateLeadership(snap) {
 }
 
 async function fetchSensorPlacement() {
-  const budget = parseInt($("ld-budget").value, 10);
+  const slider = $("ld-budget");
+  if (!slider) return;
+  const budget = parseInt(slider.value, 10);
   const el = $("ld-recommend");
   try {
     const resp = await fetch(`/api/twin/sensor_placement?budget=${budget}`);
     const body = await resp.json();
+    if (Array.isArray(body.dark_stations) && body.dark_stations.length > 0) {
+      slider.max = String(body.dark_stations.length);
+      if (budget > body.dark_stations.length) {
+        slider.value = String(body.dark_stations.length);
+        $("ld-budget-val").textContent = slider.value;
+      }
+    }
     el.innerHTML = "";
     body.recommended_next.forEach((sid, i) => {
       const row = document.createElement("div");
@@ -1552,6 +1567,16 @@ async function loadModelMetrics() {
       const lift = `+${body.lift_over_baseline_pct.toFixed(1)}%`;
       set("mb-lift", lift);
       set("ld-proof-lift", lift);
+    }
+    const po = body.partial_observability_eval;
+    const note = $("mb-note");
+    if (po && note && typeof po.pr_auc_inferred === "number") {
+      const wired = po.station_count - po.dark_station_count;
+      note.textContent =
+        `Reported at the model's own MCC-tuned threshold, not a round number chosen to look good. ` +
+        `Partial-observability masked eval (${wired}/${po.station_count} wired, ` +
+        `${po.dark_station_count} dark inferred): PR-AUC ${po.pr_auc_inferred.toFixed(4)} ` +
+        `(ROC-AUC ${po.roc_auc_inferred.toFixed(3)}).`;
     }
   } catch {
     /* leave the static HTML values in place */

@@ -81,6 +81,11 @@ class ConflationBus:
         # lets `wait_for_next` also wake on "the run restarted under you".
         self.generation = 0
 
+    async def reset_generation(self) -> None:
+        async with self._condition:
+            self.latest = None
+            self.generation += 1
+
     async def publish(self, snapshot: Snapshot) -> None:
         async with self._condition:
             if self.latest is not None and snapshot.seq <= self.latest.seq:

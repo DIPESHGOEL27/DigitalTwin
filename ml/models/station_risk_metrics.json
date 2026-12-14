@@ -36,8 +36,8 @@
   "partial_observability_eval": {
     "dark_station_count": 8,
     "station_count": 30,
-    "pr_auc_inferred": 0.07986902571057303,
-    "roc_auc_inferred": 0.8374961260530334,
-    "pr_auc_zone_prior": 0.07986902571057303
+    "pr_auc_inferred": 0.0706233064730763,
+    "roc_auc_inferred": 0.8180377549581632,
+    "pr_auc_zone_prior": 0.07084231183529618
   }
 }

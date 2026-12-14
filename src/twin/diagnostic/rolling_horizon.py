@@ -46,7 +46,7 @@ def fork_and_predict(
     config.seed = fork_seed  # independent stream for the forecast branch -- see module docstring
 
     fork_env = simpy.Environment(initial_time=line.env.now)
-    fork_line = Line(fork_env, config)
+    fork_line = Line(fork_env, config, record_events=False)
     fork_line._live_multiplier = dict(line._live_multiplier)
 
     for sid, station in line.stations.items():

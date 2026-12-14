@@ -28,12 +28,13 @@ history exists to ask the question honestly.
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass
 
 import numpy as np
 from scipy import stats as scipy_stats
-from statsmodels.stats.multicomp import pairwise_tukeyhsd
+from statsmodels.stats.libqsturng import qsturng
 
 from twin.contracts import BottleneckVerdict, StationState
 
@@ -154,34 +155,44 @@ def significance_annotation(
     if len(eligible) < 2:
         return "provisional", None
 
-    all_values = np.concatenate([np.asarray(d) for d in eligible.values()])
-    all_labels = np.concatenate(
-        [np.full(len(d), sid) for sid, d in eligible.items()]
-    )
-
+    arrays = {sid: np.asarray(d, dtype=float) for sid, d in eligible.items()}
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # scipy warns on tiny groups; we handle that ourselves
-        _f_stat, p_value = scipy_stats.f_oneway(*eligible.values())
+        _f_stat, p_value = scipy_stats.f_oneway(*arrays.values())
 
     if not np.isfinite(p_value) or p_value >= 0.05:
         return "provisional", float(p_value) if np.isfinite(p_value) else None
 
-    tukey = pairwise_tukeyhsd(all_values, all_labels, alpha=0.05)
-
-    # Walk statsmodels' public summary table rather than internal attribute
-    # names, which are not part of its documented API and could change.
-    significant_against_all = True
-    summary_rows = tukey.summary().data[1:]  # skip header row
-    involved = [row for row in summary_rows if bottleneck_id in (row[0], row[1])]
-    if not involved:
+    k = len(arrays)
+    total_n = sum(len(a) for a in arrays.values())
+    df_within = total_n - k
+    if df_within <= 0 or bottleneck_id not in arrays:
         return "provisional", float(p_value)
-    for row in involved:
-        reject = row[-1]
-        # `reject` is numpy.bool_, not Python's built-in bool -- `is True`
-        # is always False for it even when the value is truthy. Found via a
-        # direct unit test with an obviously-significant synthetic dataset
-        # that should have reached "established" and did not.
-        if not bool(reject):
+
+    mse_within = (
+        sum(float(((a - a.mean()) ** 2).sum()) for a in arrays.values()) / df_within
+    )
+    bn_arr = arrays[bottleneck_id]
+    bn_mean = float(bn_arr.mean())
+    if mse_within <= 0.0:
+        significant_against_all = all(
+            float(arr.mean()) != bn_mean
+            for sid, arr in arrays.items()
+            if sid != bottleneck_id
+        )
+        return ("established" if significant_against_all else "provisional"), float(p_value)
+
+    # Compute exact Tukey-Kramer critical threshold directly via qsturng() for
+    # the (k - 1) comparisons involving bottleneck_id, bypassing pairwise_tukeyhsd()'s
+    # k*(k-1)/2 Studentized-range quadrature p-value integrations (measured >10s).
+    q_crit = float(qsturng(0.95, k, df_within))
+    inv_bn = 1.0 / len(bn_arr)
+    significant_against_all = True
+    for sid, arr in arrays.items():
+        if sid == bottleneck_id:
+            continue
+        halfwidth = q_crit * math.sqrt(mse_within * 0.5 * (inv_bn + 1.0 / len(arr)))
+        if abs(bn_mean - float(arr.mean())) <= halfwidth:
             significant_against_all = False
             break
 

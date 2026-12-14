@@ -161,6 +161,7 @@ class TwinRuntimeManager:
 
         async with self._switch_lock:
             await self.stop()
+            await self.bus.reset_generation()
             self._engine = None
             self._mes_source = None
 
@@ -182,9 +183,8 @@ class TwinRuntimeManager:
                 self._task = asyncio.create_task(self._pump_mes(mes))
 
             self.active_source_id = source_id
-            # Bump generation so connected SSE streams announce the new run_meta + topology
-            if self.bus.latest is not None:
-                self.bus.generation += 1
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self.bus.wait_for_next(-1), timeout=2.0)
             return available[source_id]
 
     async def put_control(self, cmd: ControlCommand) -> int:

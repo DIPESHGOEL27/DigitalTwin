@@ -41,7 +41,7 @@
 Evaluated on unseen line configuration **Config E** (`36,711` rows, `0.84%` positive; trained on `0.55%` prevalence):
 - **Monotone-Constrained Logistic Regression + Platt Scaling** reaches **`0.0799` PR-AUC** (**`97.5%`** of the `0.0819` Bayes-optimal oracle ceiling, **`9.5×`** no-skill, **`+77.7%`** over single-feature `cycle_time_z` baseline), outperforming monotone XGBoost (`0.0573` PR-AUC).
 - **Root-Cause Calibration Audit:** Isotonic calibration on `143` positives collapsed `2,942` distinct XGBoost scores into `79` step buckets, silently dropping PR-AUC by `18%` (`0.0573 -> 0.0471` before Platt fix).
-- **Closed Dark-Station Loop:** Model B's live risk features for the 8 uninstrumented stations are wired to `harmonic_extension` inferred cycle times and tagged `ValueSource.INFERRED` with exact `sensor_share` confidence.
+- **Closed Dark-Station Loop:** Model B's live risk features for the 8 uninstrumented stations are wired to `harmonic_extension` inferred cycle times and tagged `ValueSource.INFERRED` with exact `sensor_share` confidence. On masked partial-observability evaluation (`22/30` wired on Config E), Model B achieves **`0.0706` PR-AUC** (**`0.8180` ROC-AUC**).
 
 ![Model B Bayes Ceiling & Calibration Audit](docs/assets/model_b_bayes_audit.png)
 

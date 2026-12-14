@@ -350,7 +350,9 @@ class LineConfig:
 class Line:
     """A running instance of a configured line, with per-unit event logging."""
 
-    def __init__(self, env: simpy.Environment, config: LineConfig) -> None:
+    def __init__(
+        self, env: simpy.Environment, config: LineConfig, *, record_events: bool = True
+    ) -> None:
         self.env = env
         self.config = config
         self.stations: dict[str, Station] = {}
@@ -493,7 +495,7 @@ class Line:
                 on_rework_event=on_rework_event,
                 cycle_time_sampler=sampler,
                 instrumented=sid in config.instrumented_stations,
-                on_departure=make_on_departure(sid, zone),
+                on_departure=make_on_departure(sid, zone) if record_events else None,
                 breakdowns=config.breakdowns,
                 failure_rng=self._failure_rngs[sid],
             )

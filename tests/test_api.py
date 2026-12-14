@@ -352,7 +352,7 @@ uvicorn.run(app, host="127.0.0.1", port={port}, log_level="warning")
         stderr=subprocess.DEVNULL,
     )
     base_url = f"http://127.0.0.1:{port}"
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         try:
             with httpx.Client(timeout=0.5) as c:

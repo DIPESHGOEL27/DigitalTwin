@@ -58,7 +58,7 @@ def main() -> None:
 
     print(f"Running full 30-station sensitivity analysis ({len(SEEDS)} seeds each)...")
     t0 = time.time()
-    results = measure_all_stations(config, seeds=SEEDS, duration=DURATION_S)
+    results = measure_all_stations(config, seeds=SEEDS, duration=DURATION_S, parallel=True)
     print(f"  done in {time.time() - t0:.1f}s")
 
     ranked = sorted(results, key=lambda r: -abs(r.mean_sensitivity))
@@ -107,7 +107,12 @@ def main() -> None:
     print(f"Running shifting-bottleneck sweep over {len(SHIFT_SWEEP)} variant mixes...")
     t0 = time.time()
     trace = shifting_trace(
-        config, SHIFT_SWEEP, seeds=SEEDS, duration=DURATION_S, station_ids=SHIFT_CANDIDATES
+        config,
+        SHIFT_SWEEP,
+        seeds=SEEDS,
+        duration=DURATION_S,
+        station_ids=SHIFT_CANDIDATES,
+        parallel=True,
     )
     print(f"  done in {time.time() - t0:.1f}s")
 

@@ -85,7 +85,9 @@ def main() -> None:
 
         print(f"  Computing ground truth ({len(GROUND_TRUTH_SEEDS)} seeds, all 30 stations)...")
         t0 = time.time()
-        ground_truth = measure_all_stations(cfg, seeds=GROUND_TRUTH_SEEDS, duration=DURATION_S)
+        ground_truth = measure_all_stations(
+            cfg, seeds=GROUND_TRUTH_SEEDS, duration=DURATION_S, parallel=True
+        )
         gt_station = ground_truth_station(ground_truth)
         print(f"    done in {time.time() - t0:.1f}s -- ground truth: {gt_station}")
 
