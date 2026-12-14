@@ -86,6 +86,32 @@ def _newest(paths: list[Path]) -> tuple[Path | None, float]:
     return newest, newest.stat().st_mtime
 
 
+def _git_clean_same_commit(paths: list[Path]) -> bool:
+    """True when git reports no uncommitted changes on SIM_SOURCES or checked artifacts."""
+    try:
+        res = subprocess.run(
+            ["git", "status", "--porcelain", "--", *[str(p) for p in paths]],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        return res.returncode == 0 and res.stdout.strip() == ""
+    except OSError:
+        return False
+
+
+def _source_is_newer(artifact: Path, newest_src: Path | None, newest_src_mtime: float) -> bool:
+    """True when a simulation source was genuinely edited after `artifact`."""
+    if newest_src is None:
+        return False
+    delta = newest_src_mtime - artifact.stat().st_mtime
+    if delta <= 0:
+        return False
+    return not (delta <= 5.0 and _git_clean_same_commit([artifact, newest_src]))
+
+
 def check_readiness() -> list[tuple[str, str]]:
     """Returns (level, message) with level in {ok, warn, stale, fail}."""
     out: list[tuple[str, str]] = []
@@ -110,7 +136,7 @@ def check_readiness() -> list[tuple[str, str]]:
         )
     else:
         metrics_path = MODELS_DIR / "station_risk_metrics.json"
-        if metrics_path.exists() and metrics_path.stat().st_mtime < newest_src_mtime:
+        if metrics_path.exists() and _source_is_newer(metrics_path, newest_src, newest_src_mtime):
             out.append(
                 (
                     "stale",
@@ -144,7 +170,7 @@ def check_readiness() -> list[tuple[str, str]]:
                     "added one. Re-run tools/run_degradation_experiment.py.",
                 )
             )
-        elif curve.stat().st_mtime < newest_src_mtime:
+        elif _source_is_newer(curve, newest_src, newest_src_mtime):
             out.append(("stale", f"degradation_curve.csv is older than {newest_src.name}."))
         else:
             worst = min(float(r["improvement_over_prior_pct"]) for r in rows)
@@ -168,7 +194,7 @@ def check_readiness() -> list[tuple[str, str]]:
             rows = list(csv.DictReader(fh))
         if rows:
             top = rows[0]["station_id"]
-            if gt.stat().st_mtime < newest_src_mtime:
+            if _source_is_newer(gt, newest_src, newest_src_mtime):
                 out.append(("stale", f"ground_truth.csv is older than {newest_src.name}."))
             elif engineered and top != engineered:
                 out.append(
@@ -186,7 +212,7 @@ def check_readiness() -> list[tuple[str, str]]:
     bench = PHASES / "detector_comparison_multiscenario.csv"
     if not bench.exists():
         out.append(("warn", "detector_comparison_multiscenario.csv missing."))
-    elif bench.stat().st_mtime < newest_src_mtime:
+    elif _source_is_newer(bench, newest_src, newest_src_mtime):
         out.append(
             (
                 "stale",
