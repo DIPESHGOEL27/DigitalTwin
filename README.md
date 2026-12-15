@@ -4,7 +4,17 @@
 
 > **Live Interactive Demo (GitHub Pages):** **[https://dipeshgoel27.github.io/DigitalTwin/](https://dipeshgoel27.github.io/DigitalTwin/)** — Explore the 4-persona dashboard live in your browser across **SimPy 30-Station Serial**, **SimPy 16-Station BIW DAG**, and **MES Historian Log** *(static build replaying authentic pre-recorded Python SimPy/MES snapshots with client-side perturbation preview; run locally via `uv` or Docker for the full real-time SimPy solver)*.
 >
+> **Full HD Demo Recording (MP4):** **[Watch / Download `linetwin-v2-demo.mp4`](https://github.com/DIPESHGOEL27/DigitalTwin/releases/download/v2.0.0/linetwin-v2-demo.mp4)** *(1918×880 H.264, 96s walkthrough via [Release `v2.0.0`](https://github.com/DIPESHGOEL27/DigitalTwin/releases/tag/v2.0.0))*
+>
 > **Zero-PLC Write-Back by Construction:** `TelemetrySource` has no write path to shop-floor control logic. The twin supports live SimPy simulation (`simpy_line30`, `simpy_biw_dag`) and zero-SimPy historical MES event-log playback (`mes_historian_replay`) behind one shared `ConflationBus` and 8 Hz SSE stream.
+
+---
+
+## Live Demo Walkthrough
+
+[![LineTwin Live Interactive Walkthrough](docs/assets/demo_walkthrough.gif)](https://github.com/DIPESHGOEL27/DigitalTwin/releases/download/v2.0.0/linetwin-v2-demo.mp4)
+
+*Walkthrough highlights (`96s` full capture in [`linetwin-v2-demo.mp4`](https://github.com/DIPESHGOEL27/DigitalTwin/releases/download/v2.0.0/linetwin-v2-demo.mp4)): live `line30` Floor Supervisor telemetry & bottleneck attribution (`S17`) → client perturbation at `S20` (`2.0×`) with live response & risk curves → 16-station BIW parallel/rework SVG DAG (`M05`) → read-only MES historian shift log replay (`S20 → S13`) → Method Audit.*
 
 ---
 
