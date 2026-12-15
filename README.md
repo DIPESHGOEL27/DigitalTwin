@@ -2,6 +2,8 @@
 
 **LineTwin** is a real-time, read-only Digital Shadow & predictive analytics platform for brownfield automotive assembly lines. It turns sparse PLC/MES timestamp streams into live bottleneck attribution, statistical process control (X-mR SPC), Laplacian sensor-gap inference at uninstrumented stations, calibrated rare-event defect risk scoring, and transfer-delay defect genealogy—across both **serial lines** and **parallel/rework DAG topologies**.
 
+> **Live Interactive Demo (GitHub Pages):** **[https://dipeshgoel27.github.io/DigitalTwin/](https://dipeshgoel27.github.io/DigitalTwin/)** — Explore the 4-persona dashboard live in your browser across **SimPy 30-Station Serial**, **SimPy 16-Station BIW DAG**, and **MES Historian Log** *(static build replaying authentic pre-recorded Python SimPy/MES snapshots with client-side perturbation preview; run locally via `uv` or Docker for the full real-time SimPy solver)*.
+>
 > **Zero-PLC Write-Back by Construction:** `TelemetrySource` has no write path to shop-floor control logic. The twin supports live SimPy simulation (`simpy_line30`, `simpy_biw_dag`) and zero-SimPy historical MES event-log playback (`mes_historian_replay`) behind one shared `ConflationBus` and 8 Hz SSE stream.
 
 ---
@@ -73,6 +75,8 @@ Evaluated from `90%` down to `40%` sensor coverage (`docs/phases/degradation_cur
 
 ### Option A: Local (`uv`)
 ```bash
+git clone https://github.com/DIPESHGOEL27/DigitalTwin.git
+cd DigitalTwin
 uv sync --all-extras
 uv run python tools/generate_training_data.py
 uv run python tools/train_station_risk.py
@@ -88,9 +92,9 @@ docker compose up --build
 ### Verification Suite
 ```bash
 uv run ruff check .
-uv run pytest -v
-node tools/smoke_frontend.js --fixture
-uv run python tools/demo.py --check
+uv run pytest -v                        # 198 passed, 0 skipped
+node tools/smoke_frontend.js --fixture  # Serial + SVG DAG smoke
+uv run python tools/demo.py --check     # Model, degradation, ground truth & CRN gates
 ```
 
 ---

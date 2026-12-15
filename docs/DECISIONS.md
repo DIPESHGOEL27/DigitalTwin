@@ -19,14 +19,14 @@ stations and mark them "directional, not a fixed dataset". LineTwin sits at the 
 range: body 1–12, paint 13–18, final assembly 19–30.
 
 > The README says this on its first screen, before a reader can infer it: **LineTwin models 30
-> stations as a deliberately scoped subset of a 30–50 station line. Station count, zones,
-> cycle-time distributions and per-station instrumentation are all configuration.**
+> stations as a deliberately scoped default subset of a 30–50 station line, and supports both
+> serial chains (`scenarios/line30.yaml`) and arbitrary forward DAGs with parallel lanes and bounded
+> rework loops (`scenarios/line_dag_biw.yaml`).**
 
-*(This section originally recorded a 6-station line (A–F) — the Phase 2 scope — and was never
-updated when the line grew to 30. Corrected. One claim in the old wording is also narrowed: topology
-is **not** configuration. The line is a hardcoded serial chain (`sim/line.py`) and the inference
-graph a hardcoded path (`graph/inference.py`), so a parallel or rework-loop layout would need new
-code, not a new YAML file. See `docs/REQUIREMENTS.md` row A6.)*
+*(Historical note: Phase 2 originally started with a 6-station line, grew to a hardcoded 30-station
+serial chain in Phase 3, and was generalized in v2 (`src/twin/sim/line.py`, `src/twin/graph/inference.py`)
+to support config-driven DAG topologies via `stations:` and `edges:` blocks while preserving
+100% backward compatibility with `scenarios/line30.yaml`.)*
 
 Leaving this to be discovered would read as a limitation concealed. Stating it first makes it a
 scoping decision, which is what it is.

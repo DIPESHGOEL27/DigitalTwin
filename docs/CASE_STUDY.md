@@ -28,11 +28,11 @@ A single scalar multiplier per vehicle variant scaled every station identically,
 On `0.58%`-prevalence synthetic assembly data (`143` positives in calibration), isotonic regression collapsed `2,942` distinct monotone XGBoost scores into `79` step buckets, destroying ranking precision (`-18%` PR-AUC). Switching to **monotone non-negative logistic regression + Platt sigmoid scaling** preserved rank order and achieved **`0.0799` PR-AUC** (**`97.5%`** of the `0.0819` Bayes-optimal oracle ceiling) on unseen **Config E**.
 
 ### Audit 4: Smoothing & Dark-Station Loop Closure
-Feeding noisy single-unit lognormal draws (`cv` up to `0.28`) into `harmonic_extension` made inference worse than zone priors. Feeding rolling recent cycle-time means inverted the result to **+20.0% to +32.5% lower error** across 90%–40% coverage. In v2, Model B's live risk features for dark stations are wired directly to those inferred estimates and tagged `ValueSource.INFERRED`.
+Feeding noisy single-unit lognormal draws (`cv` up to `0.28`) into `harmonic_extension` made inference worse than zone priors (`-33%` to `-121%`). Feeding rolling recent cycle-time means inverted the result to **+20.0% to +32.5%** lower error across 90%–40% coverage. In v2, Model B's live risk features for dark stations are wired directly to those inferred estimates and tagged `ValueSource.INFERRED` (measuring **`0.0706` PR-AUC** / **`0.8180` ROC-AUC** on Config E when masking the 8 dark stations).
 
 ---
 
 ## 4. Benchmark Summary
-- **Defect Risk (Unseen Config E, `n=36,711`):** `0.0799` PR-AUC (`97.5%` Bayes ceiling, `+77.7%` over `cycle_time_z` baseline, `0.8375` ROC-AUC).
+- **Defect Risk (Unseen Config E, `n=36,711`):** `0.0799` PR-AUC (`97.5%` Bayes ceiling, `+77.7%` over `cycle_time_z` baseline, `0.8375` ROC-AUC); masked dark-station eval (`22/30` wired): `0.0706` PR-AUC (`0.8180` ROC-AUC).
 - **Bottleneck Detection (30 CRN trials across `S05`, `S17`, `S25`):** Busy Ratio `90.0%`, Active Period `86.7%`, vs. Utilization `53.3%` and Arrow/Queue `56.7%` (which collapse to `0%` on `S25`).
 - **Sensor-Gap Graph Inference (90% → 40% coverage):** `20.0%–32.5%` relative error reduction over zone-prior baseline.

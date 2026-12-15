@@ -80,9 +80,12 @@ added.** Every analytical layer downstream consumes that interface and nothing e
 `tests/test_source_agnostic.py` runs the full analytics path against a fixture-backed source with
 `simpy` never imported, proving the analytics do not depend on the simulator.
 
-That is a genuine, testable property: the twin is read-only by construction, not by policy. It is
-also the *entire* extent of what is implemented. There is no OPC-UA client and no historian adapter
-in this repository, and `docs/REQUIREMENTS.md` rows A3/B5 say so.
+That is a genuine, testable property: the twin is read-only by construction, not by policy.
+Alongside `ReplaySource` (pre-recorded JSON snapshots), v2 implements **`MESEventLogSource`**
+(`src/twin/replay/mes_adapter.py`): a pure-Python, zero-SimPy Tier-0 CSV/historian event-log
+replay adapter that feeds historical completion timestamps through the exact same Active Period,
+X-mR SPC, harmonic-extension, risk-scoring, and genealogy pipeline. Live OPC-UA streaming and
+maintenance-window scheduling remain **Design only**, as `docs/REQUIREMENTS.md` rows A3/B5 record.
 
 ### How a real adapter would attach
 

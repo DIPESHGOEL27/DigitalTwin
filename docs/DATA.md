@@ -244,3 +244,16 @@ now holds the five weights and bias as plain, human-readable JSON — the file *
 serialized footprint of one. Driver contributions (`RiskDriver` in the UI) are now computed exactly as
 `weight × feature_value` — the literal decomposition of a linear model's logit — rather than via
 TreeSHAP, at zero runtime dependency either way.
+
+---
+
+### v2 Update: Partial-Observability Masked Evaluation & Closed Dark-Station Loop
+
+In v2, `Engine._update_risk_scores()` wires dark-station `cycle_time_z` features to `harmonic_extension()`
+inferred cycle times and tags dark-station `defect_risk` predictions as `ValueSource.INFERRED` with exact
+`sensor_share` confidence (`src/twin/risk/features.py`, `src/twin/risk/scorer.py`). Alongside the
+full-observability **0.0799 PR-AUC (97.5% of Bayes ceiling)** benchmark above, `tools/train_station_risk.py`
+evaluates unseen Config E with the 8 dark stations in `scenarios/line30.yaml` masked (`22/30` wired)
+via a rolling 20-sample recent-mean tracker mirroring the live engine, measuring **`0.0706` PR-AUC**
+(**`0.8180` ROC-AUC**, vs. `0.0708` zone-prior baseline) — recorded in `ml/models/station_risk_metrics.json`
+under `partial_observability_eval`.

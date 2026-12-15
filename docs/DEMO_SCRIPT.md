@@ -134,7 +134,17 @@ The tab to open when someone asks whether any of this is real.
   a `curl -N http://127.0.0.1:8000/api/twin/stream` in a terminal, same tick numbers advancing in
   both.
 
-## 8. Closing point
+## 8. Multi-source switching, BIW DAG, & X-mR SPC (v2)
+
+- **Source selector (`#mh-source`, masthead)** — switch live between **SimPy Live — 30-Station Serial**,
+  **SimPy Live — 16-Station BIW DAG** (renders parallel weld lanes `B03A`/`B03B`, feeder merge `F01 -> M05`,
+  and dashed purple rework arcs `Q11 -> R12 -> T09`), and **MES Historian Log** (zero-SimPy CSV playback).
+  When MES Historian replay is active, the masthead badge reads **Read-Only Replay** and perturbation
+  controls automatically lock (`409` enforced server-side on `POST /api/twin/control`).
+- **X-mR SPC (`#sd-spc` in station detail bar)** — click any instrumented station to inspect live
+  control limits `[LCL–UCL]` and Nelson rule violations; open the **Alerts** drawer for rising-edge SPC alerts.
+
+## 9. Closing point
 
 Every number on this dashboard is either a direct simulation measurement, a value computed by a
 named model (bottleneck detector, defect-risk scorer, graph-based sensor-gap inference) and labelled
